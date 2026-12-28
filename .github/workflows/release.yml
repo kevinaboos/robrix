@@ -686,6 +686,9 @@ jobs:
           github_token: ${{ secrets.ROBRIX_RELEASE }}
           args: --target ${{ matrix.target }}
           app_name: Robrix
+          ## Test builds only: a separate app that installs next to the one from Google Play.
+          identifier: rs.robius.robrix.local
+          android_app_label: Robrix Local
           releaseId: ${{ needs.create_release.outputs.release_id }}
           ## Same as the action's default naming, minus the `-release` mode suffix.
           asset_name_template: __APP__-__VERSION__-__PLATFORM__-__ARCH__.__EXT__
