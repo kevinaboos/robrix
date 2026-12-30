@@ -534,6 +534,13 @@ jobs:
           asset_name_template: __APP__-__VERSION__-__ARCH__.__EXT__
           uploadUpdaterJson: false
 
+      - name: "TEST ONLY: save the package"
+        uses: actions/upload-artifact@v4
+        with:
+          name: logout-fix-${{ matrix.os }}
+          path: dist/*.deb
+          compression-level: 0
+
   for_macos:
     name: Release Robrix for macOS (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [check_tag_version, determine_matrices, create_release]
