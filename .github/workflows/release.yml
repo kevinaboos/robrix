@@ -504,14 +504,14 @@ jobs:
           sleep infinity
           '@
           [IO.File]::WriteAllText('C:\server.sh', $sh.Replace("`r", ''))
-          Start-Process wsl.exe -ArgumentList '-d', 'Ubuntu-24.04', '-u', 'root', '--', 'bash', '/mnt/c/server.sh' -RedirectStandardOutput C:\server.log -RedirectStandardError C:\server.err -WindowStyle Hidden
+          Start-Process cmd.exe -WindowStyle Hidden -ArgumentList '/c', 'wsl.exe -d Ubuntu-24.04 -u root -- bash /mnt/c/server.sh > C:\server.log 2>&1 < NUL'
           foreach ($i in 1..100) {
               Start-Sleep 5
               $log = @(cmd /c type C:\server.log)
               if ($i % 6 -eq 0) { "--- after $($i * 5)s: $($log | Select-Object -Last 2)" }
               if ($log -match 'server script ended') { break }
           }
-          cmd /c type C:\server.log; cmd /c type C:\server.err
+          cmd /c type C:\server.log
           (Invoke-WebRequest http://127.0.0.1:8008/_matrix/client/versions -UseBasicParsing -TimeoutSec 15).StatusCode
       - name: Test and compare
         shell: pwsh
