@@ -342,7 +342,7 @@ jobs:
         run: |
           mkdir old new
           gh release download v1.0.0-beta.9 -R project-robius/robrix -D old -p "robrix-*-${{ matrix.os }}-${{ matrix.arch }}.deb" -p "robrix-*-${{ matrix.arch }}.AppImage" -p "robrix-*-${{ matrix.arch }}.pkg.tar.zst"
-          OS=${{ matrix.os }}
+          OS=${{ matrix.os }}; RUN=${RUN%% *} ## the first of two runs is for Linux, the last one for Windows
           if [[ -n "$RUN" ]]; then
             gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "lto-$OS" -D new
             ## The AppImage comes from the 22.04 build.
@@ -480,7 +480,7 @@ jobs:
         run: |
           mkdir old, new | Out-Null
           gh release download v1.0.0-beta.9 -R project-robius/robrix -D old -p 'robrix-*-windows-x86_64.exe'
-          if ($env:RUN) { gh run download $env:RUN -R $env:GITHUB_REPOSITORY -n lto-windows -D new } else { Copy-Item old\* new }
+          if ($env:RUN) { gh run download $env:RUN.Split(' ')[-1] -R $env:GITHUB_REPOSITORY -n lto-windows -D new } else { Copy-Item old\* new }
           foreach ($v in 'old', 'new') {
               $setup = (Get-ChildItem $v -Filter 'robrix*1.0.0*.exe' | Select-Object -First 1)
               $p = Start-Process $setup.FullName -ArgumentList '/S', "/D=C:\robrix-$v" -PassThru
