@@ -342,6 +342,26 @@ jobs:
       - name: Add swap space
         uses: ./.github/actions/add-swap
 
+      - name: "TEST ONLY: record memory use"
+        run: |
+          mkdir -p saved
+          cat > "$RUNNER_TEMP/sampler.py" <<'EOF'
+          import glob, sys, time
+          root = sys.argv[1] if len(sys.argv) > 1 else "/proc"
+          def kb(path):
+              try: return {l.split(":")[0]: l.split(":")[1].split() for l in open(path)}
+              except OSError: return {}
+          while True:
+              m = kb(root + "/meminfo"); mb = lambda k: int(m[k][0]) // 1024
+              r = [s for s in map(kb, glob.glob(root + "/[0-9]*/status")) if s.get("Name") == ["rustc"] and "VmRSS" in s]
+              rss = [int(s["VmRSS"][0]) // 1024 for s in r]; swp = [int(s["VmSwap"][0]) // 1024 for s in r]
+              both = [x + y for x, y in zip(rss, swp)] or [0]
+              print(time.strftime("%H:%M:%S", time.gmtime()), f"used={mb('MemTotal') - mb('MemAvailable')} swap={mb('SwapTotal') - mb('SwapFree')} rustc={len(r)} biggest={max(both)} together={sum(both)}", flush=True)
+              if root != "/proc": break
+              time.sleep(4)
+          EOF
+          nohup python3 "$RUNNER_TEMP/sampler.py" > saved/memory.log 2>&1 &
+
       - name: Install Linux necessary dependencies
         if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm' || matrix.os == 'ubuntu-24.04' || matrix.os == 'ubuntu-24.04-arm'
         run: |
@@ -396,7 +416,7 @@ jobs:
       ## format. Only the built packages are removed, never dist/resources.
       - name: Clear packaged .deb before the next pass
         if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
-        run: rm -f dist/*.deb
+        run: mv dist/*.deb saved/
 
       ## This tarball isn't installable on its own, it's the payload an Arch PKGBUILD
       ## unpacks. We turn it into a real package below, and the AUR package fetches it
@@ -424,7 +444,7 @@ jobs:
       ## PKGBUILD is pushed by .github/workflows/aur-publish.yml on
       ## `release: published`, once a human has published this draft.
       - name: Build and upload Arch Linux package
-        if: (matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm') && needs.create_release.outputs.tag != ''
+        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
         env:
           GH_TOKEN: ${{ secrets.ROBRIX_RELEASE }}
           TAG: ${{ needs.create_release.outputs.tag }}
@@ -482,11 +502,11 @@ jobs:
 
           pkg="$(ls "$build_dir"/*.pkg.tar.zst)"
           echo "Built $(basename "$pkg")"
-          gh release upload "$TAG" "$pkg" --clobber --repo "${{ github.repository }}"
+          cp "$pkg" "$GITHUB_WORKSPACE/saved/"
 
       - name: Clear the pacman payload before the next pass
         if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
-        run: rm -f dist/*.tar.gz
+        run: mv dist/*.tar.gz saved/
 
       ## cargo-packager fetches its AppImage tools with a single un-retried GET, and a
       ## truncated response fails the whole release, which bites us in the ass all the time...
@@ -532,6 +552,20 @@ jobs:
           ## isn't built against a specific one.
           asset_name_template: __APP__-__VERSION__-__ARCH__.__EXT__
           uploadUpdaterJson: false
+
+      - name: "TEST ONLY: collect the packages"
+        if: always()
+        run: |
+          mv dist/*.deb dist/*.AppImage saved/ 2>/dev/null || true
+          ls -la saved target/release/robrix target/release/robrix_nse || true
+          free -h; df -h /; echo "peaks:"; for k in used swap biggest together; do echo "$k $(grep -oE " $k=[0-9]+" saved/memory.log | cut -d= -f2 | sort -n | tail -1) MB"; done
+      - name: "TEST ONLY: save the packages"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lto-${{ matrix.os }}
+          path: saved
+          compression-level: 0
 
   for_macos:
     name: Release Robrix for macOS (${{ matrix.os }}, ${{ matrix.arch }})
@@ -622,6 +656,23 @@ jobs:
       - name: Install Rust Stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: "TEST ONLY: record memory use"
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force saved | Out-Null
+          @'
+          while ($true) {
+              $os = Get-CimInstance Win32_OperatingSystem
+              $r = @(Get-Process rustc -ErrorAction SilentlyContinue)
+              $big = ($r | Measure-Object PagedMemorySize64 -Maximum).Maximum
+              $all = ($r | Measure-Object PagedMemorySize64 -Sum).Sum
+              Add-Content saved\memory.log ("{0:HH:mm:ss} used={1} commit={2} commitlimit={3} rustc={4} biggest={5} together={6}" -f (Get-Date).ToUniversalTime(), [int](($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1024), [int](($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1024), [int]($os.TotalVirtualMemorySize / 1024), $r.Count, [int]($big / 1MB), [int]($all / 1MB))
+              Start-Sleep 4
+          }
+          '@ | Set-Content sampler.ps1
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', 'sampler.ps1'
+          Get-CimInstance Win32_PageFileUsage | Format-List Name, AllocatedBaseSize; Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, Used, Free
+
       - name: Package (windows)
         uses: project-robius/makepad-packaging-action@v1.8.0
         env:
@@ -637,6 +688,22 @@ jobs:
           ## Same as the action's default naming, minus the `-release` mode suffix.
           asset_name_template: __APP__-__VERSION__-__PLATFORM__-__ARCH__.__EXT__
           uploadUpdaterJson: false
+
+      - name: "TEST ONLY: collect the installer"
+        if: always()
+        shell: pwsh
+        run: |
+          Copy-Item dist\*.exe saved\ -ErrorAction SilentlyContinue
+          Copy-Item target\release\robrix.exe saved\ -ErrorAction SilentlyContinue
+          Get-ChildItem saved, target\release\*.exe | Format-Table Name, Length
+          Get-Content saved\memory.log -Tail 3
+      - name: "TEST ONLY: save the installer"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lto-windows
+          path: saved
+          compression-level: 0
 
   for_android:
     name: Release Robrix for Android (${{ matrix.abi }})
