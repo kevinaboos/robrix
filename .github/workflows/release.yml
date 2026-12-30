@@ -341,8 +341,13 @@ jobs:
           RUN: ${{ github.event.inputs.release_tag }}
         run: |
           mkdir old new
-          gh release download v1.0.0-beta.9 -R project-robius/robrix -D old -p "robrix-*-${{ matrix.os }}-*.deb" -p "robrix-*-${{ matrix.arch }}.AppImage" -p "robrix-*-${{ matrix.arch }}.pkg.tar.zst"
-          if [[ -n "$RUN" ]]; then gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "lto-${{ matrix.os }}" -D new; else cp old/* new/; fi
+          gh release download v1.0.0-beta.9 -R project-robius/robrix -D old -p "robrix-*-${{ matrix.os }}-${{ matrix.arch }}.deb" -p "robrix-*-${{ matrix.arch }}.AppImage" -p "robrix-*-${{ matrix.arch }}.pkg.tar.zst"
+          OS=${{ matrix.os }}
+          if [[ -n "$RUN" ]]; then
+            gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "lto-$OS" -D new
+            ## The AppImage comes from the 22.04 build.
+            gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "lto-${OS/24.04/22.04}" -D new22; mv new22/*.AppImage new/
+          else cp old/* new/; fi
           ls -la old new
       - name: Install the new .deb and the test tools
         run: |
@@ -367,7 +372,7 @@ jobs:
           pulseaudio --start --exit-idle-time=-1 || true
           xvfb-run -a -s "-screen 0 1600x1000x24" python .github/lto-test/compare.py results 7 beta9=old_x/usr/bin/robrix new=new_x/usr/bin/robrix
       - name: Test the AppImage
-        if: ${{ !cancelled() && (matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm') }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         env: {LIBGL_ALWAYS_SOFTWARE: 1, APPIMAGE_EXTRACT_AND_RUN: 1}
         run: |
@@ -466,7 +471,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Vampire/setup-wsl@v5
-        with: {distribution: Debian, wsl-version: 1, additional-packages: python3-venv}
+        with: {distribution: Ubuntu-24.04, wsl-version: 1, additional-packages: python3-venv}
       - name: Get and install both versions
         shell: pwsh
         env:
@@ -491,7 +496,7 @@ jobs:
         run: |
           Copy-Item .github\lto-test\server.py C:\server.py
           Set-Content C:\server.sh -NoNewline -Value ("python3 -m venv /root/env && /root/env/bin/pip install -q matrix-synapse && /root/env/bin/python /mnt/c/server.py /root/synapse`necho server script ended `$?`nsleep infinity`n")
-          Start-Process wsl.exe -ArgumentList '-d', 'Debian', '-u', 'root', '--', 'bash', '/mnt/c/server.sh' -RedirectStandardOutput C:\server.log -RedirectStandardError C:\server.err -WindowStyle Hidden
+          Start-Process wsl.exe -ArgumentList '-d', 'Ubuntu-24.04', '-u', 'root', '--', 'bash', '/mnt/c/server.sh' -RedirectStandardOutput C:\server.log -RedirectStandardError C:\server.err -WindowStyle Hidden
           foreach ($i in 1..120) { Start-Sleep 3; if (Select-String -Quiet 'server script ended' C:\server.log) { break } }
           Get-Content C:\server.log, C:\server.err -Tail 12
           (Invoke-WebRequest http://127.0.0.1:8008/_matrix/client/versions -UseBasicParsing).StatusCode
