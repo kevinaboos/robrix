@@ -329,199 +329,54 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.determine_matrices.outputs.linux_matrix) }}
     runs-on: ${{ matrix.os }}
+    permissions: {contents: read, actions: read}
+    ## TEST ONLY: compares the packages of run `release_tag` (or beta.9 again without one) to beta.9's.
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install Linux necessary dependencies
-        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm' || matrix.os == 'ubuntu-24.04' || matrix.os == 'ubuntu-24.04-arm'
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - name: Get the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.inputs.release_tag }}
         run: |
-          sudo apt-get update
-          # libegl1: Makepad dlopen's libEGL, so it has to be present here for the
-          # packaging tool to work out which package provides it. Runners have no GPU stack.
-          sudo apt-get install -y \
-            libssl-dev \
-            libsqlite3-dev \
-            pkg-config \
-            llvm \
-            clang \
-            libclang-dev \
-            binfmt-support \
-            libxcursor-dev \
-            libx11-dev \
-            libasound2-dev \
-            libpulse-dev \
-            libwayland-dev libxkbcommon-dev \
-            libegl1
-
-      - name: Install Rust Stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Package .deb (desktop)
-        uses: project-robius/makepad-packaging-action@v1.8.0
-        env:
-          CARGO_PACKAGER_SIGNING_KEY: ${{ secrets.CARGO_PACKAGER_SIGNING_KEY }}
-          CARGO_PACKAGER_SIGNING_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGNING_PASSWORD }}
-        with:
-          github_token: ${{ secrets.ROBRIX_RELEASE }}
-          packager_formats: deb
-          releaseId: ${{ needs.create_release.outputs.release_id }}
-          ## Include the distro in asset names: the 22.04 and 24.04 legs produce
-          ## debs with different Depends, and identical names would overwrite
-          ## each other in the release.
-          asset_name_template: __APP__-__VERSION__-${{ matrix.os }}-__ARCH__.__EXT__
-          ## Boot the packaged app in a clean container with only its declared
-          ## Depends, to catch runtime deps that static analysis can't see
-          ## (dlopen'd libs like libEGL, spawned tools like xdg-open).
-          verify_deb: true
-          ## TODO: flip to true once this has passed on all four Linux legs.
-          ## Until then it reports problems without blocking releases.
-          verify_strict: false
-          ## Nothing in Robrix consumes updater metadata, and .deb has no updater
-          ## format mapping anyway, so latest.json would ship empty and misleading.
-          uploadUpdaterJson: false
-
-      ## Each packaging pass uploads every artifact left in dist/, and it prefers
-      ## .deb/.AppImage over anything else in the same group, which would silently drop
-      ## the pacman payload. Clearing dist/ between passes keeps each upload to its own
-      ## format. Only the built packages are removed, never dist/resources.
-      - name: Clear packaged .deb before the next pass
-        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
-        run: rm -f dist/*.deb
-
-      ## cargo-packager fetches its AppImage tools with a single un-retried GET, and a
-      ## truncated response fails the whole release, which bites us in the ass all the time...
-      ## It skips any tool already in its cache, so we fetch them here with curl + retries.
-      ## Note the plugin's local name has no arch suffix even though its URL does.
-      - name: Pre-seed cargo-packager's AppImage tools
-        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
+          mkdir old new
+          gh release download v1.0.0-beta.9 -R project-robius/robrix -D old -p "robrix-*-${{ matrix.os }}-*.deb" -p "robrix-*-${{ matrix.arch }}.AppImage" -p "robrix-*-${{ matrix.arch }}.pkg.tar.zst"
+          if [[ -n "$RUN" ]]; then gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "lto-${{ matrix.os }}" -D new; else cp old/* new/; fi
+          ls -la old new
+      - name: Install the new .deb and the test tools
         run: |
-          set -euo pipefail
-          arch="$(uname -m)"
-          tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
-          mkdir -p "$tools"
-          fetch() {
-            ## Download to .part first so an interrupted run can't leave a truncated
-            ## file that cargo-packager would then happily accept.
-            curl -fL --retry 8 --retry-all-errors --retry-delay 3 \
-                 --connect-timeout 20 --max-time 900 -o "$2.part" "$1"
-            mv "$2.part" "$2"
-            chmod 0764 "$2"
-          }
-          ## AppImageKit's AppRun puts our bundled libs on `LD_LIBRARY_PATH` for every program
-          ## Robrix launches (like `xdg-open`), so we ship our own instead.
-          install -m 0755 packaging/appimage/AppRun "$tools/AppRun-$arch"
-          fetch "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-$arch.AppImage" \
-                "$tools/linuxdeploy-$arch.AppImage"
-          fetch "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$arch.AppImage" \
-                "$tools/linuxdeploy-plugin-appimage.AppImage"
-          ls -l "$tools"
-
-      ## AppImages aren't tied to a distro, so we build one per arch on 22.04,
-      ## our oldest glibc, which gets them running on the widest range of systems.
-      - name: Package AppImage (desktop)
-        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
-        uses: project-robius/makepad-packaging-action@v1.8.0
-        env:
-          CARGO_PACKAGER_SIGNING_KEY: ${{ secrets.CARGO_PACKAGER_SIGNING_KEY }}
-          CARGO_PACKAGER_SIGNING_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGNING_PASSWORD }}
-        with:
-          github_token: ${{ secrets.ROBRIX_RELEASE }}
-          packager_formats: appimage
-          releaseId: ${{ needs.create_release.outputs.release_id }}
-          ## No distro in the name, unlike the .deb above, since an AppImage
-          ## isn't built against a specific one.
-          asset_name_template: __APP__-__VERSION__-__ARCH__.__EXT__
-          uploadUpdaterJson: false
-
-      - name: Clear packaged .AppImage before the next pass
-        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
-        run: rm -f dist/*.AppImage
-
-      ## This tarball isn't installable on its own, it's the payload an Arch PKGBUILD
-      ## unpacks. We turn it into a real package below, and the AUR package fetches it
-      ## by cargo-packager's own file name, so `__FILENAME__` keeps that stable.
-      ## Renaming it breaks the AUR package.
-      - name: Package pacman payload (desktop)
-        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
-        uses: project-robius/makepad-packaging-action@v1.8.0
-        env:
-          CARGO_PACKAGER_SIGNING_KEY: ${{ secrets.CARGO_PACKAGER_SIGNING_KEY }}
-          CARGO_PACKAGER_SIGNING_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGNING_PASSWORD }}
-        with:
-          github_token: ${{ secrets.ROBRIX_RELEASE }}
-          packager_formats: pacman
-          releaseId: ${{ needs.create_release.outputs.release_id }}
-          asset_name_template: __FILENAME__
-          uploadUpdaterJson: false
-
-      ## `makepkg` only exists on Arch, so we build the actual installable package in
-      ## a container. Official Arch is x86_64-only, so the aarch64 leg uses an Arch
-      ## Linux ARM image, which is the distro that package is for anyway.
-      ##
-      ## No AUR push belongs in here. This job runs while the release is still a
-      ## draft, so its asset URLs 404 for everyone but the token holder. The AUR
-      ## PKGBUILD is pushed by .github/workflows/aur-publish.yml on
-      ## `release: published`, once a human has published this draft.
-      - name: Build and upload Arch Linux package
-        if: (matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm') && needs.create_release.outputs.tag != ''
-        env:
-          GH_TOKEN: ${{ secrets.ROBRIX_RELEASE }}
-          TAG: ${{ needs.create_release.outputs.tag }}
-          ARCH: ${{ matrix.arch }}
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl-mesa0 libglx-mesa0 pulseaudio >/dev/null
+          sudo apt-get install -y ./new/*.deb | tail -3
+          pip install -q matrix-synapse psutil
+      - name: Compare the packages
         run: |
-          set -euo pipefail
-
-          srcver="$(awk -F'"' '/^version[[:space:]]*=/ {print $2; exit}' Cargo.toml)"
-          payload="dist/robrix_${srcver}_${ARCH}.tar.gz"
-          if [[ ! -f "$payload" ]]; then
-            echo "::error::Expected pacman payload at $payload, but it isn't there."
-            ls -la dist/ || true
-            exit 1
-          fi
-
-          ## mktemp gives us 0700, but the container re-owns this to its own uid, which
-          ## would leave the runner unable to read the package back out.
-          build_dir="$(mktemp -d)"
-          chmod 0755 "$build_dir"
-          cp "$payload" "$build_dir"/
-
-          ## Same template the AUR package is rendered from, so the two can't drift.
-          ## --mode local means bare filenames and SKIP sums, since nothing is fetched.
-          packaging/aur/render-pkgbuild.sh --mode local \
-            --srcver "$srcver" --arch "$ARCH" --out "$build_dir"
-
-          ## Both runners are native, so neither leg needs qemu.
-          if [[ "$ARCH" == "aarch64" ]]; then
-            image='menci/archlinuxarm:base-devel'
-          else
-            image='archlinux:base-devel'
-          fi
-
-          ## makepkg refuses to run as root, hence the unprivileged build user.
-          ## --nodeps because it otherwise resolves the runtime deps against the
-          ## container, which has the toolchain only, and we're compiling nothing here.
-          docker run --rm -v "$build_dir:/build" -w /build "$image" bash -euo pipefail -c '
-            ## These images ship without the pacman lsign key. No keyring name, so this
-            ## covers the archlinux and archlinuxarm keyrings alike.
-            pacman-key --init && pacman-key --populate
-            pacman -Syu --noconfirm --needed namcap || echo "::warning::namcap unavailable, skipping lint"
-            ## Arch Linux ARM has defaulted to a different PKGEXT before, and we want
-            ## one asset naming scheme across both arches.
-            printf "\nPKGEXT=.pkg.tar.zst\n" >> /etc/makepkg.conf
-            useradd --create-home builder
-            chown -R builder /build
-            ## sudo drops the environment, so PACKAGER has to be passed through here,
-            ## otherwise the package records "Unknown Packager".
-            sudo -u builder env PACKAGER="Project Robius <it@gosim.org>" \
-              makepkg --force --noconfirm --nodeps
-            ## Reports missing or surplus dependencies. Advisory only, so a lint
-            ## warning never blocks a release.
-            command -v namcap >/dev/null && namcap ./*.pkg.tar.zst || true
-          '
-
-          pkg="$(ls "$build_dir"/*.pkg.tar.zst)"
-          echo "Built $(basename "$pkg")"
-          gh release upload "$TAG" "$pkg" --clobber --repo "${{ github.repository }}"
+          for v in old new; do dpkg-deb -x $v/*.deb ${v}_x; echo "$v: .deb $(stat -c %s $v/*.deb), installed $(du -sb ${v}_x | cut -f1), program $(stat -c %s ${v}_x/usr/bin/robrix), gzip -9 $(gzip -9c ${v}_x/usr/bin/robrix | wc -c)"; done
+          diff -r old_x/usr/lib/robrix new_x/usr/lib/robrix && echo "PASS same resources"
+          diff <(cd old_x && find . | sort) <(cd new_x && find . | sort) && echo "PASS same files"
+          diff <(dpkg-deb -f old/*.deb | grep -v Installed-Size) <(dpkg-deb -f new/*.deb | grep -v Installed-Size) && echo "PASS same dependencies and package info" || true
+          diff <(readelf -d old_x/usr/bin/robrix | grep NEEDED) <(readelf -d new_x/usr/bin/robrix | grep NEEDED) && echo "PASS same system libraries" || true
+          cmp old_x/usr/bin/robrix /usr/bin/robrix >/dev/null && echo "note: both programs are the same file" || true
+      - name: Start the test server
+        run: python .github/lto-test/server.py "$RUNNER_TEMP/synapse"
+      - name: Test and compare the .deb
+        timeout-minutes: 30
+        env: {LIBGL_ALWAYS_SOFTWARE: 1}
+        run: |
+          pulseaudio --start --exit-idle-time=-1 || true
+          xvfb-run -a -s "-screen 0 1600x1000x24" python .github/lto-test/compare.py results 7 beta9=old_x/usr/bin/robrix new=new_x/usr/bin/robrix
+      - name: Test the AppImage
+        if: ${{ !cancelled() && (matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm') }}
+        timeout-minutes: 10
+        env: {LIBGL_ALWAYS_SOFTWARE: 1, APPIMAGE_EXTRACT_AND_RUN: 1}
+        run: |
+          chmod +x old/*.AppImage new/*.AppImage
+          xvfb-run -a -s "-screen 0 1600x1000x24" python .github/lto-test/compare.py results_appimage 0 beta9="$(ls old/*.AppImage)" new="$(ls new/*.AppImage)"
+      - name: Save the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with: {name: "results-${{ matrix.os }}", path: "results*/*.*"}
 
   for_macos:
     name: Release Robrix for macOS (${{ matrix.os }}, ${{ matrix.arch }})
@@ -606,24 +461,50 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.determine_matrices.outputs.windows_matrix) }}
     runs-on: ${{ matrix.os }}
+    permissions: {contents: read, actions: read}
+    ## TEST ONLY: compares the installer of run `release_tag` (or beta.9 again without one) to beta.9's.
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install Rust Stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Package (windows)
-        uses: project-robius/makepad-packaging-action@v1.8.0
+      - uses: Vampire/setup-wsl@v5
+        with: {distribution: Debian, wsl-version: 1, additional-packages: python3-venv}
+      - name: Get and install both versions
+        shell: pwsh
         env:
-          CARGO_PACKAGER_SIGNING_KEY: ${{ secrets.CARGO_PACKAGER_SIGNING_KEY }}
-          CARGO_PACKAGER_SIGNING_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGNING_PASSWORD }}
-        with:
-          github_token: ${{ secrets.ROBRIX_RELEASE }}
-          packager_formats: nsis
-          releaseId: ${{ needs.create_release.outputs.release_id }}
-          ## Same as the action's default naming, minus the `-release` mode suffix.
-          asset_name_template: __APP__-__VERSION__-__PLATFORM__-__ARCH__.__EXT__
-          uploadUpdaterJson: false
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.inputs.release_tag }}
+        run: |
+          mkdir old, new | Out-Null
+          gh release download v1.0.0-beta.9 -R project-robius/robrix -D old -p 'robrix-*-windows-x86_64.exe'
+          if ($env:RUN) { gh run download $env:RUN -R $env:GITHUB_REPOSITORY -n lto-windows -D new } else { Copy-Item old\* new }
+          foreach ($v in 'old', 'new') {
+              $setup = (Get-ChildItem $v -Filter 'robrix*1.0.0*.exe' | Select-Object -First 1)
+              $p = Start-Process $setup.FullName -ArgumentList '/S', "/D=C:\robrix-$v" -PassThru
+              if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "the installer hangs" }
+              $exe = Get-Item "C:\robrix-$v\robrix.exe"
+              $bytes = [IO.File]::ReadAllBytes($exe.FullName); $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+              "{0}: installer {1}, installed {2}, program {3}, installer exit code {4}, subsystem {5} (2 = no console window)" -f $v, $setup.Length, (Get-ChildItem "C:\robrix-$v" -Recurse -File | Measure-Object Length -Sum).Sum, $exe.Length, $p.ExitCode, [BitConverter]::ToUInt16($bytes, $pe + 0x5c)
+          }
+          $list = { param($d) Get-ChildItem $d -Recurse -File | ForEach-Object { $_.FullName.Substring($d.Length) + ' ' + $(if ($_.Name -match 'robrix.exe|uninstall') { '' } else { (Get-FileHash $_.FullName).Hash }) } }
+          $d = Compare-Object (& $list 'C:\robrix-old') (& $list 'C:\robrix-new'); if ($d) { 'different files:'; $d } else { 'PASS same files and resources' }
+      - name: Start the test server in WSL
+        shell: pwsh
+        run: |
+          Copy-Item .github\lto-test\server.py C:\server.py
+          Set-Content C:\server.sh -NoNewline -Value ("python3 -m venv /root/env && /root/env/bin/pip install -q matrix-synapse && /root/env/bin/python /mnt/c/server.py /root/synapse`necho server script ended `$?`nsleep infinity`n")
+          Start-Process wsl.exe -ArgumentList '-d', 'Debian', '-u', 'root', '--', 'bash', '/mnt/c/server.sh' -RedirectStandardOutput C:\server.log -RedirectStandardError C:\server.err -WindowStyle Hidden
+          foreach ($i in 1..120) { Start-Sleep 3; if (Select-String -Quiet 'server script ended' C:\server.log) { break } }
+          Get-Content C:\server.log, C:\server.err -Tail 12
+          (Invoke-WebRequest http://127.0.0.1:8008/_matrix/client/versions -UseBasicParsing).StatusCode
+      - name: Test and compare
+        shell: pwsh
+        timeout-minutes: 35
+        run: |
+          pip install -q psutil
+          python .github/lto-test/compare.py results 7 beta9=C:\robrix-old\robrix.exe new=C:\robrix-new\robrix.exe
+      - name: Save the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with: {name: results-windows, path: "results/*.*"}
 
   for_android:
     name: Release Robrix for Android (${{ matrix.abi }})
