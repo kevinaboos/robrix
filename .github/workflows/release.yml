@@ -367,7 +367,7 @@ jobs:
         run: python .github/lto-test/server.py "$RUNNER_TEMP/synapse"
       - name: Test and compare the .deb
         timeout-minutes: 30
-        env: {LIBGL_ALWAYS_SOFTWARE: 1}
+        env: {LIBGL_ALWAYS_SOFTWARE: 1, LOGIN_WAIT: 40}
         run: |
           pulseaudio --start --exit-idle-time=-1 || true
           xvfb-run -a -s "-screen 0 1600x1000x24" python .github/lto-test/compare.py results 7 beta9=old_x/usr/bin/robrix new=new_x/usr/bin/robrix

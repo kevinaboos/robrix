@@ -68,7 +68,12 @@ def functional(name, exe, home):
     def check(what, ok, note=""): done.append(bool(ok)); print(("PASS " if ok else "FAIL ") + what + (f"  ({note})" if note else ""), flush=True); return ok
     lp = os.path.join(out, name + "_test.log"); p, r, t0, text = start(exe, home, lp, True); check("starts", True, f"{time.time()-t0:.1f}s"); code = None
     try:
-        ok = wait_for(lambda: r.find("synced_icon") and len(room_rows(r)) >= 5, 120); check("logs in, syncs and lists rooms", ok, f"{time.time()-t0:.1f}s, CPU {cpu(p)[0]:.1f}s")
+        ok = wait_for(lambda: r.find("synced_icon") and len(room_rows(r)) >= 5, float(os.environ.get("LOGIN_WAIT", 120))); check("logs in, syncs and lists rooms", ok, f"{time.time()-t0:.1f}s, CPU {cpu(p)[0]:.1f}s")
+        if not ok:
+            for q in ("/s", "/snap", "/activity", "/log?n=15"):
+                try: print("DIAG", q, json.dumps(r.get(q))[:1500], flush=True)
+                except Exception as e: print("DIAG", q, repr(e), flush=True)
+            r.grab(name + "_failed"); return sum(done), len(done) + 1
         time.sleep(1); n = open_room(r, "Big room"); check("typing filters the room list", n == 1, f"{n} left"); check("the full list comes back", wait_for(lambda: len(room_rows(r)) >= 5, 10))
         check("the big room shows messages", wait_for(lambda: len(texts(r)) >= 1, 40)); time.sleep(1.5); r.grab(name + "_room"); seen = set(); t = time.time()
         while len(seen) < 60 and time.time() < t + 60:
