@@ -346,7 +346,7 @@ jobs:
           if [[ -n "$RUN" ]]; then
             gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "lto-$OS" -D new
             ## The AppImage comes from the 22.04 build.
-            gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "lto-${OS/24.04/22.04}" -D new22; mv new22/*.AppImage new/
+            gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "lto-${OS/24.04/22.04}" -D new22 && mv new22/*.AppImage new/ || echo "The AppImage isn't built yet."
           else cp old/* new/; fi
           ls -la old new
       - name: Install the new .deb and the test tools
@@ -376,6 +376,7 @@ jobs:
         timeout-minutes: 10
         env: {LIBGL_ALWAYS_SOFTWARE: 1, APPIMAGE_EXTRACT_AND_RUN: 1, LOGIN_WAIT: 40}
         run: |
+          ls new/*.AppImage || exit 0
           chmod +x old/*.AppImage new/*.AppImage
           xvfb-run -a -s "-screen 0 1600x1000x24" bash .github/lto-test/run_x11.sh results_appimage 0 beta9="$(ls old/*.AppImage)" new="$(ls new/*.AppImage)"
       - name: Save the results
