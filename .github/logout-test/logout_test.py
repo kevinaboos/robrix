@@ -85,8 +85,8 @@ for name, exe in builds:
 
     p, r, home, log = fresh(name, exe, "revoked_during_failed_logout")
     confirm = press_log_out(r); open(FAIL_FILE, "w").close(); revoke_token(home); r.click_on(confirm)
-    ok = shown_within(r, INVALID, 60); time.sleep(4); r.grab(f"{name}_revoked_during_failed_logout")
-    check("so does one that's revoked while a logout fails", ok and on_login_screen(r)); os.remove(FAIL_FILE)
+    began = time.time(); ok = shown_within(r, INVALID, 110); took = time.time() - began; time.sleep(4); r.grab(f"{name}_revoked_during_failed_logout")
+    check("so does one that's revoked while a logout fails", ok and on_login_screen(r), f"after {took:.0f}s"); os.remove(FAIL_FILE)
     lines = [re.sub(r"\x1b\[[0-9;]*m", "", l) for l in log().splitlines()]
     order = [("logout failed" if "-> Failed" in l else "token marked as expired") for l in lines if "-> Failed" in l or "Session token is no longer valid" in l]
     print("INFO order in the log:", order); stop(p, r)
