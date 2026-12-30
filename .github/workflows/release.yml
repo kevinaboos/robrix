@@ -352,7 +352,7 @@ jobs:
       - name: Install the new .deb and the test tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl-mesa0 libglx-mesa0 pulseaudio >/dev/null
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl-mesa0 libglx-mesa0 pulseaudio openbox >/dev/null
           sudo apt-get install -y ./new/*.deb | tail -3
           pip install -q matrix-synapse psutil
       - name: Compare the packages
@@ -370,14 +370,14 @@ jobs:
         env: {LIBGL_ALWAYS_SOFTWARE: 1, LOGIN_WAIT: 40}
         run: |
           pulseaudio --start --exit-idle-time=-1 || true
-          xvfb-run -a -s "-screen 0 1600x1000x24" python .github/lto-test/compare.py results 7 beta9=old_x/usr/bin/robrix new=new_x/usr/bin/robrix
+          xvfb-run -a -s "-screen 0 1600x1000x24" bash .github/lto-test/run_x11.sh results 7 beta9=old_x/usr/bin/robrix new=new_x/usr/bin/robrix
       - name: Test the AppImage
         if: ${{ !cancelled() }}
         timeout-minutes: 10
-        env: {LIBGL_ALWAYS_SOFTWARE: 1, APPIMAGE_EXTRACT_AND_RUN: 1}
+        env: {LIBGL_ALWAYS_SOFTWARE: 1, APPIMAGE_EXTRACT_AND_RUN: 1, LOGIN_WAIT: 40}
         run: |
           chmod +x old/*.AppImage new/*.AppImage
-          xvfb-run -a -s "-screen 0 1600x1000x24" python .github/lto-test/compare.py results_appimage 0 beta9="$(ls old/*.AppImage)" new="$(ls new/*.AppImage)"
+          xvfb-run -a -s "-screen 0 1600x1000x24" bash .github/lto-test/run_x11.sh results_appimage 0 beta9="$(ls old/*.AppImage)" new="$(ls new/*.AppImage)"
       - name: Save the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
