@@ -80,7 +80,9 @@ for name, exe in builds:
     check("no error after logging out", wrong == 0, f"wrong message after {wrong} of {rounds} logouts")
 
     p, r, home, log = fresh(name, exe, "revoked")
-    revoke_token(home); open_room(r, "Room 09")
+    revoke_token(home)
+    try: open_room(r, "Room 09")  # causes a request, unless the login screen is already there
+    except (IndexError, TypeError): pass
     check("a revoked token still asks to log in again", shown_within(r, INVALID, 45) and on_login_screen(r)); r.grab(f"{name}_revoked"); stop(p, r)
 
     p, r, home, log = fresh(name, exe, "revoked_during_failed_logout")

@@ -53,4 +53,5 @@ class Proxy(BaseHTTPRequestHandler):
 
 
 ThreadingHTTPServer.daemon_threads = True
+ThreadingHTTPServer.handle_error = lambda *args: None  # the app drops connections when it logs out or quits
 ThreadingHTTPServer(("127.0.0.1", 8009), Proxy).serve_forever()
