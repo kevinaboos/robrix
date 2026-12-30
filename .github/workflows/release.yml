@@ -466,13 +466,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.determine_matrices.outputs.windows_matrix) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025 ## has WSL 2
+    timeout-minutes: 60
     permissions: {contents: read, actions: read}
     ## TEST ONLY: compares the installer of run `release_tag` (or beta.9 again without one) to beta.9's.
     steps:
       - uses: actions/checkout@v5
       - uses: Vampire/setup-wsl@v5
-        with: {distribution: Ubuntu-24.04, wsl-version: 1, additional-packages: python3-venv}
+        with: {distribution: Ubuntu-24.04, wsl-version: 2, additional-packages: python3-venv}
       - name: Get and install both versions
         shell: pwsh
         env:
@@ -493,19 +494,40 @@ jobs:
           $list = { param($d) Get-ChildItem $d -Recurse -File | ForEach-Object { $_.FullName.Substring($d.Length) + ' ' + $(if ($_.Name -match 'robrix.exe|uninstall') { '' } else { (Get-FileHash $_.FullName).Hash }) } }
           $d = Compare-Object (& $list 'C:\robrix-old') (& $list 'C:\robrix-new'); if ($d) { 'different files:'; $d } else { 'PASS same files and resources' }
       - name: Start the test server in WSL
-        shell: wsl-bash {0}
-        timeout-minutes: 12
-        run: |
-          date; uname -a; python3 --version
-          cp .github/lto-test/server.py /root/server.py; cd /root
-          python3 -m venv env; echo "venv made"; date
-          env/bin/pip install --progress-bar off matrix-synapse 2>&1 | tail -2; echo "installed"; date
-          env/bin/python -u server.py /root/synapse; echo "server script ended: $?"; date
-          tail -5 synapse/out.txt synapse/synapse.log
-      - name: Check that Windows reaches the test server
         shell: pwsh
-        timeout-minutes: 2
-        run: (Invoke-WebRequest http://127.0.0.1:8008/_matrix/client/versions -UseBasicParsing -TimeoutSec 20).StatusCode
+        timeout-minutes: 3
+        run: |
+          Copy-Item .github\lto-test\server.py C:\server.py
+          $sh = @'
+          exec > /mnt/c/server.log 2>&1
+          date; uname -a; python3 --version; cd /root
+          timeout -k 5 120 python3 -m venv env; echo "venv: $?"; date
+          timeout -k 5 240 env/bin/pip install --progress-bar off -q matrix-synapse; echo "pip: $?"; date
+          timeout -k 5 240 env/bin/python -u /mnt/c/server.py /root/synapse; echo "server script ended: $?"; date
+          tail -5 synapse/out.txt synapse/synapse.log
+          sleep infinity
+          '@
+          [IO.File]::WriteAllText('C:\server.sh', $sh.Replace("`r", ''))
+          ## Not redirected, so it doesn't inherit this step's output.
+          Start-Process wsl.exe -WindowStyle Hidden -ArgumentList '-d Ubuntu-24.04 -u root -- bash /mnt/c/server.sh'
+          "started $(Get-Date -Format T)"
+      - name: Wait for the test server
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $shown = 0
+          foreach ($i in 1..110) {
+              Start-Sleep 5
+              $log = @(Get-Content C:\server.log -ErrorAction SilentlyContinue)
+              if ($log.Count -gt $shown) { $log[$shown..($log.Count - 1)]; $shown = $log.Count }
+              if ($log -match 'server script ended') { break }
+          }
+          "waited until $(Get-Date -Format T)"
+          (Invoke-WebRequest http://127.0.0.1:8008/_matrix/client/versions -UseBasicParsing -TimeoutSec 20).StatusCode
+      - name: Save the test server's log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with: {name: windows-server-log, path: "C:\\server.*"}
       - name: Test and compare
         shell: pwsh
         timeout-minutes: 35
