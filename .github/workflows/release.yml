@@ -493,13 +493,26 @@ jobs:
           $d = Compare-Object (& $list 'C:\robrix-old') (& $list 'C:\robrix-new'); if ($d) { 'different files:'; $d } else { 'PASS same files and resources' }
       - name: Start the test server in WSL
         shell: pwsh
+        timeout-minutes: 10
         run: |
           Copy-Item .github\lto-test\server.py C:\server.py
-          Set-Content C:\server.sh -NoNewline -Value ("python3 -m venv /root/env && /root/env/bin/pip install -q matrix-synapse && /root/env/bin/python /mnt/c/server.py /root/synapse`necho server script ended `$?`nsleep infinity`n")
+          $sh = @'
+          date; python3 --version; python3 -m venv /root/env; echo venv made; date
+          /root/env/bin/pip install --progress-bar off matrix-synapse 2>&1 | tail -2; echo installed; date
+          /root/env/bin/python -u /mnt/c/server.py /root/synapse 2>&1; echo server script ended $?; date
+          tail -5 /root/synapse/out.txt /root/synapse/synapse.log
+          sleep infinity
+          '@
+          [IO.File]::WriteAllText('C:\server.sh', $sh.Replace("`r", ''))
           Start-Process wsl.exe -ArgumentList '-d', 'Ubuntu-24.04', '-u', 'root', '--', 'bash', '/mnt/c/server.sh' -RedirectStandardOutput C:\server.log -RedirectStandardError C:\server.err -WindowStyle Hidden
-          foreach ($i in 1..120) { Start-Sleep 3; if (Select-String -Quiet 'server script ended' C:\server.log) { break } }
-          Get-Content C:\server.log, C:\server.err -Tail 12
-          (Invoke-WebRequest http://127.0.0.1:8008/_matrix/client/versions -UseBasicParsing).StatusCode
+          foreach ($i in 1..100) {
+              Start-Sleep 5
+              $log = @(cmd /c type C:\server.log)
+              if ($i % 6 -eq 0) { "--- after $($i * 5)s: $($log | Select-Object -Last 2)" }
+              if ($log -match 'server script ended') { break }
+          }
+          cmd /c type C:\server.log; cmd /c type C:\server.err
+          (Invoke-WebRequest http://127.0.0.1:8008/_matrix/client/versions -UseBasicParsing -TimeoutSec 15).StatusCode
       - name: Test and compare
         shell: pwsh
         timeout-minutes: 35
