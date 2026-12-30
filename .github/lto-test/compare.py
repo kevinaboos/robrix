@@ -63,7 +63,12 @@ def open_room(r, title):
     row = wait_for(lambda: [s for s in room_rows(r) if (s.get("t") or "").startswith(title)], 10); n = len(room_rows(r)); r.click_on(row[0]); time.sleep(0.2); r.click_on(box)
     for _ in title: r.key("Backspace")
     return n
+def fresh_start():
+    # On Windows, every build shares one data folder. This only runs on GitHub's throwaway machine.
+    if WIN and os.environ.get("GITHUB_ACTIONS") == "true":
+        for base in ("APPDATA", "LOCALAPPDATA"): shutil.rmtree(os.path.join(os.environ[base], "robius"), ignore_errors=True)
 def functional(name, exe, home):
+    fresh_start()
     done = []
     def check(what, ok, note=""): done.append(bool(ok)); print(("PASS " if ok else "FAIL ") + what + (f"  ({note})" if note else ""), flush=True); return ok
     lp = os.path.join(out, name + "_test.log"); p, r, t0, text = start(exe, home, lp, True); check("starts", True, f"{time.time()-t0:.1f}s"); code = None
@@ -114,7 +119,7 @@ home = os.path.join(out, "home"); ok = True
 for name, exe in ([] if os.environ.get("SKIP_TEST") else builds):
     print(f"\n=== {name}: {exe} ({os.path.getsize(exe)/1e6:.1f} MB)", flush=True); a, b = functional(name, os.path.abspath(exe), home + "_" + name); ok &= a == b
 if rounds:
-    perf("warmup", os.path.abspath(builds[0][1]), home, warm=True); res = {n: [] for n, _ in builds}
+    fresh_start(); perf("warmup", os.path.abspath(builds[0][1]), home, warm=True); res = {n: [] for n, _ in builds}
     for i in range(rounds):
         for n, exe in (builds if i % 2 == 0 else builds[::-1]): res[n].append(perf(n, os.path.abspath(exe), home)); print(n, {k.split(":")[-1].strip() if 0 else k: round(v, 2) for k, v in res[n][-1].items()}, flush=True)
     print(f"\n{'median of ' + str(rounds):38}" + "".join(f"{n:>12}" for n, _ in builds) + f"{'change':>10}   spread within a build")
