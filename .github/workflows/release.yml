@@ -492,27 +492,19 @@ jobs:
           $list = { param($d) Get-ChildItem $d -Recurse -File | ForEach-Object { $_.FullName.Substring($d.Length) + ' ' + $(if ($_.Name -match 'robrix.exe|uninstall') { '' } else { (Get-FileHash $_.FullName).Hash }) } }
           $d = Compare-Object (& $list 'C:\robrix-old') (& $list 'C:\robrix-new'); if ($d) { 'different files:'; $d } else { 'PASS same files and resources' }
       - name: Start the test server in WSL
-        shell: pwsh
-        timeout-minutes: 10
+        shell: wsl-bash {0}
+        timeout-minutes: 12
         run: |
-          Copy-Item .github\lto-test\server.py C:\server.py
-          $sh = @'
-          date; python3 --version; python3 -m venv /root/env; echo venv made; date
-          /root/env/bin/pip install --progress-bar off matrix-synapse 2>&1 | tail -2; echo installed; date
-          /root/env/bin/python -u /mnt/c/server.py /root/synapse 2>&1; echo server script ended $?; date
-          tail -5 /root/synapse/out.txt /root/synapse/synapse.log
-          sleep infinity
-          '@
-          [IO.File]::WriteAllText('C:\server.sh', $sh.Replace("`r", ''))
-          Start-Process cmd.exe -WindowStyle Hidden -ArgumentList '/c', 'wsl.exe -d Ubuntu-24.04 -u root -- bash /mnt/c/server.sh > C:\server.log 2>&1 < NUL'
-          foreach ($i in 1..100) {
-              Start-Sleep 5
-              $log = @(cmd /c type C:\server.log)
-              if ($i % 6 -eq 0) { "--- after $($i * 5)s: $($log | Select-Object -Last 2)" }
-              if ($log -match 'server script ended') { break }
-          }
-          cmd /c type C:\server.log
-          (Invoke-WebRequest http://127.0.0.1:8008/_matrix/client/versions -UseBasicParsing -TimeoutSec 15).StatusCode
+          date; uname -a; python3 --version
+          cp .github/lto-test/server.py /root/server.py; cd /root
+          python3 -m venv env; echo "venv made"; date
+          env/bin/pip install --progress-bar off matrix-synapse 2>&1 | tail -2; echo "installed"; date
+          env/bin/python -u server.py /root/synapse; echo "server script ended: $?"; date
+          tail -5 synapse/out.txt synapse/synapse.log
+      - name: Check that Windows reaches the test server
+        shell: pwsh
+        timeout-minutes: 2
+        run: (Invoke-WebRequest http://127.0.0.1:8008/_matrix/client/versions -UseBasicParsing -TimeoutSec 20).StatusCode
       - name: Test and compare
         shell: pwsh
         timeout-minutes: 35

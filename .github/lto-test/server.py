@@ -28,7 +28,7 @@ rc_presence: {{per_user: {{per_second: 10000, burst_count: 100000}}}}
 open(f"{root}/homeserver.yaml", "w").write(cfg)
 open(f"{root}/log.yaml", "w").write("version: 1\nhandlers: {f: {class: logging.FileHandler, filename: %s/synapse.log, level: WARNING}}\nroot: {level: WARNING, handlers: [f]}\n" % root)
 subprocess.run([sys.executable, "-m", "synapse.app.homeserver", "-c", f"{root}/homeserver.yaml", "--generate-keys"], check=True)
-kw = dict(stdout=open(f"{root}/out.txt", "wb"), stderr=subprocess.STDOUT, start_new_session=True)
+kw = dict(stdout=open(f"{root}/out.txt", "wb"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
 server = subprocess.Popen([sys.executable, "-m", "synapse.app.homeserver", "-c", f"{root}/homeserver.yaml"], **kw)
 def call(method, path, body=None, token=None, ctype="application/json"):
     c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=60)
