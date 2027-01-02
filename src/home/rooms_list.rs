@@ -26,7 +26,7 @@ use matrix_sdk::{RoomState, ruma::{events::tag::Tags, room::JoinRuleSummary, Mil
 use crate::{
     app::{AppState, AppStateAction, SelectedRoom},
     home::{
-        home_screen::effective_is_desktop, invite_screen::{InviteScreenAction, JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, room_context_menu::RoomContextMenuDetails, room_filter_bubbles::{BubbleFilters, BubbleSelection, RoomFilterBubblesAction}, room_screen::{invalidate_entire_room_timeline_states, input_bar_focus}, rooms_list_entry::{ICON_AND_NAME_MAX_WIDTH, ONLY_ICON_MAX_WIDTH, RoomsListEntryAction}, rooms_list_header::{RoomsListHeaderAction, is_fully_synced}, space_lobby::{SpaceLobbyAction, SpaceLobbyEntryWidgetExt, SpaceLobbyEntryWidgetRefExt}, spaces_bar::{SpacesBarRef, SpacesListUpdate, enqueue_spaces_list_update}
+        hide_on_scroll::ScrollPastHeaderAction, home_screen::effective_is_desktop, invite_screen::{InviteScreenAction, JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, room_context_menu::RoomContextMenuDetails, room_filter_bubbles::{BubbleFilters, BubbleSelection, RoomFilterBubblesAction}, room_screen::{invalidate_entire_room_timeline_states, input_bar_focus}, rooms_list_entry::{ICON_AND_NAME_MAX_WIDTH, ONLY_ICON_MAX_WIDTH, RoomsListEntryAction}, rooms_list_header::{RoomsListHeaderAction, is_fully_synced}, space_lobby::{SpaceLobbyAction, SpaceLobbyEntryWidgetExt, SpaceLobbyEntryWidgetRefExt}, spaces_bar::{SpacesBarRef, SpacesListUpdate, enqueue_spaces_list_update}
     },
     login::login_screen::LoginAction,
     logout::logout_confirm_modal::LogoutAction,
@@ -143,6 +143,19 @@ script_mod! {
         clear_filter_button := mod.widgets.ClearFilterButton {}
     }
 
+    // The blank space beneath the mobile layout's header.
+    // In a low window, a swipe that starts on the header scrolls the list. The cursor makes the list wait for that swipe
+    // and then take it over from the header's buttons, like it does for the buttons in its items.
+    // The list only checks the views inside an item, not the item itself.
+    let HeaderSpace = View {
+        width: Fill, height: Fit
+        flow: Down
+        blank_space := View {
+            cursor: MouseCursor.Default
+            grab_key_focus: false
+        }
+    }
+
     mod.widgets.RoomsList = #(RoomsList::register_widget(vm)) {
         width: Fill, height: Fill
         flow: Down
@@ -166,9 +179,8 @@ script_mod! {
 
             // In the mobile layout, the header and the bottom bars are drawn over the list,
             // so the list's first and last items are blank spaces as tall as those bars.
-            header_space := View { width: Fill, height: Fit }
-            header_space_with_lobby := View {
-                width: Fill, height: Fit
+            header_space := HeaderSpace {}
+            header_space_with_lobby := HeaderSpace {
                 space_lobby_entry := SpaceLobbyEntry {
                     visible: true
                     margin: Inset{top: 5, bottom: 5}
@@ -687,6 +699,10 @@ pub struct RoomsList {
     #[rust] has_bar_spaces: bool,
     #[rust] header_space_height: f64,
     #[rust] bottom_bars_space_height: f64,
+    /// How far the list is scrolled at its start, see [`Self::start_scroll()`].
+    #[rust] bar_space_start_scroll: f64,
+    /// The list item of the room that the list is smoothly scrolling to, and how far down that room will be.
+    #[rust] scroll_target: Option<(usize, f64)>,
 }
 
 impl ScriptHook for RoomsList {
@@ -1108,9 +1124,15 @@ impl RoomsList {
                         first_room_index + invited_index
                     }
                     else { continue };
-                    // In the mobile layout, the room must end up below the header drawn over the list.
+                    // In the mobile layout, the room must end up below the header drawn over the list,
+                    // or right at the list's start if that's past the header.
                     // A smooth scroll leaves a room alone if it's already on screen, even under one of the bars.
-                    let top_offset = 10.0 + if self.has_bar_spaces { self.header_space_height } else { 0.0 };
+                    let start_scroll = self.start_scroll();
+                    let top_offset = if start_scroll > 0.0 {
+                        self.header_space_height - start_scroll
+                    } else {
+                        10.0 + if self.has_bar_spaces { self.header_space_height } else { 0.0 }
+                    };
                     let list_height = portal_list.area().rect(cx).size.y;
                     if self.has_bar_spaces
                         && portal_list.drawn_slot(portal_list_index).is_some_and(|slot|
@@ -1122,6 +1144,7 @@ impl RoomsList {
                         portal_list.redraw(cx);
                     } else {
                         portal_list.smooth_scroll_to(cx, portal_list_index, speed, Some(15), top_offset);
+                        self.scroll_target = portal_list.is_smooth_scrolling().map(|index| (index, top_offset));
                     }
                 }
                 RoomsListUpdate::SpaceRequestSender(sender) => {
@@ -1334,7 +1357,7 @@ impl RoomsList {
 
     /// Updates and redraws the lists of displayed rooms in the RoomsList.
     ///
-    /// If `reset_scroll` is true, the portal list will scroll to the top.
+    /// If `reset_scroll` is true, the portal list will scroll to its start.
     /// If `false`, the scroll position is preserved, unless it exceeds the new list length,
     /// in which case the logic in `draw_walk()` will limit it to the max valid index.
     fn update_displayed_rooms(&mut self, cx: &mut Cx, reset_scroll: bool) {
@@ -1348,9 +1371,24 @@ impl RoomsList {
 
         let portal_list = self.view.portal_list(cx, ids!(list));
         if reset_scroll {
-            portal_list.set_first_id_and_scroll(0, 0.0);
+            portal_list.set_first_id_and_scroll(0, -self.start_scroll());
         }
         self.redraw(cx);
+    }
+
+    /// How far the list is scrolled at its start.
+    ///
+    /// That's 0 unless a low window needs its room for more than the header drawn over the list's top,
+    /// so the list starts right past that header.
+    fn start_scroll(&self) -> f64 {
+        if self.has_bar_spaces { self.bar_space_start_scroll } else { 0.0 }
+    }
+
+    /// Whether the user scrolled up past the list's start, so that the header is in view.
+    fn is_above_start(&self, cx: &mut Cx) -> bool {
+        let start_scroll = self.start_scroll();
+        let list = self.view.portal_list(cx, ids!(list));
+        start_scroll > 0.0 && list.first_id() == 0 && -list.scroll_position() < start_scroll - 0.5
     }
 
 
@@ -1685,6 +1723,13 @@ impl Widget for RoomsList {
         let rooms_list_actions = cx.capture_actions(
             |cx| self.view.handle_event(cx, event, &mut Scope::empty())
         );
+        // While a room covers the list, the list can't measure the rooms that it scrolls past, so it might not end up where it should.
+        if self.scroll_target.is_some() && !rooms_list_actions.is_empty() {
+            let portal_list = self.view.portal_list(cx, ids!(list));
+            if let Some((index, top_offset)) = self.scroll_target.take_if(|_| portal_list.smooth_scroll_reached(&rooms_list_actions)) {
+                portal_list.set_first_id_and_scroll_in_place(index, top_offset);
+            }
+        }
         // Handle the status label's "Clear filter" button being clicked.
         if !rooms_list_actions.is_empty()
             && self.is_filtering()
@@ -1870,7 +1915,9 @@ impl Widget for RoomsList {
                 // not from any other RoomFilterInputBar instance (e.g., SpaceLobbyScreen's).
                 if let Some(MainFilterAction::Changed(keywords)) = action.downcast_ref() {
                     self.regenerate_display_filter_and_sort_fn(keywords);
-                    self.update_displayed_rooms(cx, true);
+                    // The filters must not scroll out of view while the user is changing them.
+                    let reset_scroll = !self.is_above_start(cx);
+                    self.update_displayed_rooms(cx, reset_scroll);
                     continue;
                 }
 
@@ -1881,7 +1928,8 @@ impl Widget for RoomsList {
                         self.request_missing_power_levels(cx);
                     }
                     self.show_invites_in_unread_filters = cx.global::<AppPreferencesGlobal>().0.show_invites_in_unread_filters;
-                    self.update_displayed_rooms(cx, true);
+                    let reset_scroll = !self.is_above_start(cx);
+                    self.update_displayed_rooms(cx, reset_scroll);
                     continue;
                 }
 
@@ -1994,7 +2042,7 @@ impl Widget for RoomsList {
             let (first_id, first_scroll) = match (has_bar_spaces, first_id) {
                 (false, 0) => (0, (first_scroll + self.header_space_height).min(0.0)),
                 (false, _) => (first_id - 1, first_scroll),
-                (true, 0) if first_scroll > -0.5 => (0, 0.0),
+                (true, 0) if first_scroll > -0.5 => (0, -self.start_scroll()),
                 (true, _) => (first_id + 1, first_scroll),
             };
             portal_list.set_first_id_and_scroll_in_place(first_id, first_scroll);
@@ -2028,6 +2076,7 @@ impl Widget for RoomsList {
             let Some(mut list) = portal_list_ref.borrow_mut() else { continue };
 
             list.set_item_range(cx, 0, total_count);
+            let list_height = cx.turtle().inner_rect().size.y;
 
             while let Some(portal_list_index) = list.next_visible_item(cx) {
                 let mut scope = Scope::empty();
@@ -2036,8 +2085,8 @@ impl Widget for RoomsList {
                     let template = if self.selected_space.is_some() { id!(header_space_with_lobby) } else { id!(header_space) };
                     let item = list.item(cx, portal_list_index, template);
                     item.space_lobby_entry(cx, ids!(space_lobby_entry)).set_selected(cx, is_lobby_selected);
-                    if let Some(mut header_space) = item.as_view().borrow_mut() {
-                        header_space.layout.padding.top = self.header_space_height;
+                    if let Some(mut blank_space) = item.view(cx, ids!(blank_space)).borrow_mut() {
+                        blank_space.walk.height = Size::Fixed(self.header_space_height);
                     }
                     item.draw_all(cx, &mut scope);
                 }
@@ -2136,8 +2185,14 @@ impl Widget for RoomsList {
                 }
                 else if self.has_bar_spaces && portal_list_index == status_label_id + 1 {
                     let item = list.item(cx, portal_list_index, id!(bottom_bars_space));
+                    let mut height = self.bottom_bars_space_height;
+                    // Even a list with few rooms must be long enough to scroll down to its start.
+                    if self.start_scroll() > 0.0 && list.first_id() == 0 {
+                        let height_so_far: f64 = (0..portal_list_index).filter_map(|id| list.drawn_slot(id)).map(|slot| slot.size).sum();
+                        height = height.max(self.start_scroll() + list_height - height_so_far);
+                    }
                     if let Some(mut bottom_bars_space) = item.as_view().borrow_mut() {
-                        bottom_bars_space.layout.padding.top = self.bottom_bars_space_height;
+                        bottom_bars_space.layout.padding.top = height;
                     }
                     item.draw_all(cx, &mut scope);
                 }
@@ -2332,27 +2387,36 @@ impl RoomsListRef {
     }
 
     /// Sets the heights of the blank spaces at the top and bottom of the list,
-    /// for the header and bottom bars that are drawn over it in the mobile layout.
-    pub fn set_bar_space_heights(&self, cx: &mut Cx, header_height: f64, bottom_bars_height: f64) {
+    /// for the header and bottom bars that are drawn over it in the mobile layout,
+    /// and how far the list is scrolled at its start (see [`RoomsList::start_scroll()`]).
+    pub fn set_bar_space_heights(&self, cx: &mut Cx, header_height: f64, bottom_bars_height: f64, start_scroll: f64) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        if (inner.header_space_height, inner.bottom_bars_space_height) != (header_height, bottom_bars_height) {
+        if (inner.header_space_height, inner.bottom_bars_space_height, inner.bar_space_start_scroll) != (header_height, bottom_bars_height, start_scroll) {
             inner.header_space_height = header_height;
             inner.bottom_bars_space_height = bottom_bars_height;
+            inner.bar_space_start_scroll = start_scroll;
             inner.redraw(cx);
         }
     }
 
-    /// Returns whether the list is at its top, or already smoothly scrolling up there.
-    pub fn is_at_top(&self, cx: &Cx) -> bool {
+    /// Returns whether the list is at its start, or already smoothly scrolling up there.
+    pub fn is_at_start(&self, cx: &mut Cx) -> bool {
         let Some(inner) = self.borrow() else { return false };
         let list = inner.view.portal_list(cx, ids!(list));
-        list.is_smooth_scrolling() == Some(0) || (list.first_id() == 0 && list.scroll_position() > -0.5)
+        list.is_smooth_scrolling() == Some(0)
+            || (list.first_id() == 0 && list.scroll_position() > -inner.start_scroll() - 0.5 && !inner.is_above_start(cx))
     }
 
-    /// Smoothly scrolls the list back up to its top.
-    pub fn scroll_to_top(&self, cx: &mut Cx) {
-        let Some(inner) = self.borrow() else { return };
-        inner.view.portal_list(cx, ids!(list)).smooth_scroll_to(cx, 0, 50.0, Some(15), 0.0);
+    /// Smoothly scrolls the list to its start.
+    pub fn scroll_to_start(&self, cx: &mut Cx) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.scroll_target = None;
+        if inner.is_above_start(cx) {
+            cx.action(ScrollPastHeaderAction);
+        } else {
+            // If the start is past the header, the mobile root view stops this there.
+            inner.view.portal_list(cx, ids!(list)).smooth_scroll_to(cx, 0, 50.0, Some(15), 0.0);
+        }
     }
 }
 

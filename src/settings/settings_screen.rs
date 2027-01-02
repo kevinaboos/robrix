@@ -16,6 +16,7 @@ use makepad_widgets::{
 use crate::{
     app::AppState,
     home::{
+        hide_on_scroll::ScrollPastHeaderAction,
         navigation_tab_bar::{NavigationBarAction, get_own_profile},
         rooms_sidebar_toggle::{ANIMATION_DURATION_SECS, SPRING_DECAY_RATE},
     },
@@ -41,13 +42,15 @@ use crate::{
         room_filter_input_bar::RoomFilterInputBarWidgetExt,
         styles::set_view_bg_color,
     },
-    utils,
+    utils::{self, is_window_low},
 };
 
 /// The sidebar's width, including the line along its right edge:
 /// enough for many settings' names to fit on one line in the search results.
 /// On a screen that's even narrower, the sidebar fills it.
 const SIDEBAR_WIDTH: f64 = 224.0;
+/// How much of the settings the sidebar leaves in view beside it in a low window, so the user can click there to hide it.
+const MIN_WIDTH_BESIDE_SIDEBAR: f64 = 40.0;
 /// The narrowest that the settings get beside the sidebar: about a phone's width, which they're laid out to fit.
 const MIN_SETTINGS_WIDTH_BESIDE_SIDEBAR: f64 = 400.0;
 /// The narrowest width at which the sidebar sits beside the settings, pushing them over.
@@ -195,7 +198,8 @@ script_mod! {
                     flow: Right
                     draw_bg +: { color: (COLOR_PRIMARY) }
 
-                    View {
+                    // This only scrolls in a low window. In a higher one, just the list in it does.
+                    sidebar_content := ScrollYView {
                         width: Fill, height: Fill
                         flow: Down
 
@@ -402,6 +406,9 @@ pub struct SettingsScreen {
     #[rust] header_title_width: f64,
     /// How much of the sidebar is in view, from 0 (none) to 1 (all of it).
     #[rust(1.0)] sidebar_shown_fraction: f64,
+    /// Where the bottom edge of the header is, if the mobile root view scrolls it along with the settings,
+    /// since the window is too low for it.
+    #[rust] scrolling_header_bottom: Option<f64>,
     /// The sidebar's slide into or out of view, while it's sliding.
     #[rust] sidebar_slide: Option<SidebarSlide>,
     /// The text that the user is searching the settings for, or empty if they aren't searching.
@@ -454,6 +461,10 @@ impl Widget for SettingsScreen {
             } else {
                 self.sidebar_shown_fraction = to_fraction;
                 self.sidebar_slide = None;
+                if self.is_sidebar_shown && !self.is_sidebar_docked {
+                    // A double-tap might have stopped the header on its way out of view, see `set_sidebar_shown()`.
+                    cx.action(ScrollPastHeaderAction);
+                }
             }
             self.view.redraw(cx);
         }
@@ -756,8 +767,10 @@ impl SettingsScreen {
     fn measure_categories(&mut self, cx: &mut Cx) {
         let scroll_view = self.view.view(cx, ids!(scroll_view));
         let viewport = scroll_view.area().rect(cx);
+        // A header that scrolls along with the settings leaves the status bar over their top, where they only scroll out of view.
+        let status_bar_height = self.scrolling_header_bottom.map_or(0.0, |_| cx.display_context.safe_area_insets.top);
         // Drawn positions already have the current scroll subtracted, so we add it back.
-        let content_top = viewport.pos.y - scroll_view.scroll_pos().y;
+        let content_top = viewport.pos.y + status_bar_height - scroll_view.scroll_pos().y;
         self.category_tops = SettingsCategory::available()
             .map(|category| (category, self.view.view(cx, &[category.view_id()]).area().rect(cx).pos.y - content_top))
             .collect();
@@ -799,7 +812,10 @@ impl SettingsScreen {
         let top = self.category_tops[index].1;
         let y = top + anchor.fraction * (self.category_bottom(index) - top);
         let scroll_view = self.view.view(cx, ids!(scroll_view));
-        if (scroll_view.scroll_pos().y - y).abs() >= 0.5 {
+        let scroll_y = scroll_view.scroll_pos().y;
+        // At their very start, there's nothing to keep, and the mobile root view might have only just moved them there.
+        let is_at_start = self.category_tops.first().is_some_and(|(_, top)| scroll_y < top + 0.5);
+        if !is_at_start && (scroll_y - y).abs() >= 0.5 {
             scroll_view.set_scroll_pos(cx, dvec2(0.0, y));
             self.redraw(cx);
         }
@@ -883,6 +899,10 @@ impl SettingsScreen {
         self.is_sidebar_shown = is_shown;
         if self.is_sidebar_docked {
             self.is_docked_sidebar_hidden = !is_shown;
+        } else if is_shown {
+            // In a low window, the header would leave too little room for the sidebar, which then also starts at its top.
+            cx.action(ScrollPastHeaderAction);
+            self.view.view(cx, ids!(sidebar_content)).set_scroll_pos(cx, Vec2d::default());
         }
         self.sidebar_slide = Some(SidebarSlide {
             started_at: Cx::monotonic_now(),
@@ -950,7 +970,8 @@ impl SettingsScreen {
     /// Puts the sidebar beside the settings on a wide screen, or over them on a narrow screen,
     /// as far into view as it has slid.
     fn lay_out_sidebar(&mut self, cx: &mut Cx, page_width: f64) {
-        let sidebar_width = SIDEBAR_WIDTH.min(page_width);
+        let min_width_beside_sidebar = self.scrolling_header_bottom.map_or(0.0, |_| MIN_WIDTH_BESIDE_SIDEBAR);
+        let sidebar_width = SIDEBAR_WIDTH.min(page_width - min_width_beside_sidebar);
         let shown_fraction = self.sidebar_shown_fraction;
         if let Some(mut space) = self.view.view(cx, ids!(sidebar_space)).borrow_mut() {
             space.walk.width = Size::Fixed(if self.is_sidebar_docked { shown_fraction * sidebar_width } else { 0.0 });
@@ -960,22 +981,31 @@ impl SettingsScreen {
         if let Some(mut sidebar) = sidebar.borrow_mut() {
             sidebar.walk.width = Size::Fixed(sidebar_width);
             sidebar.walk.margin.left = -(1.0 - shown_fraction) * sidebar_width;
+            sidebar.walk.margin.top = self.scrolling_header_bottom.unwrap_or(0.0);
         }
 
         let scrim = self.view.view(cx, ids!(sidebar_scrim));
         let is_over_settings = !self.is_sidebar_docked && shown_fraction > 0.0;
         scrim.set_visible(cx, is_over_settings);
+        if let Some(mut scrim) = scrim.borrow_mut() {
+            scrim.walk.margin.top = self.scrolling_header_bottom.unwrap_or(0.0);
+        }
         if is_over_settings {
             let mut color = self.scrim_color;
             color.w *= shown_fraction as f32;
             set_view_bg_color(cx, &scrim, color);
         }
 
+        // A low window has too little room for the list below the search bar, so there, the whole sidebar scrolls.
+        if let Some(mut list) = self.view.view(cx, ids!(sidebar_list)).borrow_mut() {
+            list.walk.height = if is_window_low(cx) { Size::fit() } else { Size::fill() };
+        }
+
         // The sidebar shows its copy of the header's left part once the mobile root view has slid the header up a bit,
-        // which it does only while it draws us.
+        // which it does only while it draws us. There's no room for that if the window is too low for the header itself.
         let header_offset = self.view.view(cx, ids!(sidebar_header_space)).borrow()
             .map_or(0.0, |space| match space.walk.height { Size::Fixed(height) => height, _ => 0.0 });
-        self.view.view(cx, ids!(sidebar_title)).set_visible(cx, header_offset > 0.0);
+        self.view.view(cx, ids!(sidebar_title)).set_visible(cx, header_offset > 0.0 && self.scrolling_header_bottom.is_none());
         // Unless the sidebar fills the page, the copy leaves out the header's close button, which is a bit taller than
         // the header's other buttons. So its row is at least as tall as that button, like the header's row,
         // and its title is as wide as the header's. That puts its toggle and title right where the header's were.
@@ -1107,6 +1137,14 @@ impl SettingsScreenRef {
         inner.picked_category = None;
         if let Some(first) = SettingsCategory::available().next() {
             inner.start_scrolling_to(cx, SettingsTarget::Category(first));
+        }
+    }
+
+    /// Sets where the bottom edge of the header is, if it scrolls along with the settings.
+    /// The mobile root view only sets this while it draws this screen.
+    pub fn set_scrolling_header_bottom(&self, scrolling_header_bottom: Option<f64>) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.scrolling_header_bottom = scrolling_header_bottom;
         }
     }
 

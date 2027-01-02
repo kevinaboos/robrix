@@ -8,7 +8,7 @@ use matrix_sdk::RoomState;
 use ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, ServerName, api::error::ErrorKind, room::RoomType};
 use rustc_hash::FxHashSet;
 
-use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction, membership::JoinMethod}, settings::{app_preferences::AppPreferencesAction, settings_catalog::{SettingId, SettingsTarget}, settings_screen::SettingsScreenAction}, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::{CollapsibleHtmlWidgetRefExt, handle_link_clicked}, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, is_offline, submit_async_request}, utils::{self, MatchQuality}};
+use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, hide_on_scroll::ScrollPastHeaderAction, home_screen::effective_is_desktop, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction, membership::JoinMethod}, settings::{app_preferences::AppPreferencesAction, settings_catalog::{SettingId, SettingsTarget}, settings_screen::SettingsScreenAction}, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::{CollapsibleHtmlWidgetRefExt, handle_link_clicked}, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, is_offline, submit_async_request}, utils::{self, MatchQuality}};
 
 /// The width of the Go buttons and the Edit button below the room search box, so they line up.
 const SEARCH_BUTTON_WIDTH: f64 = 72.0;
@@ -483,6 +483,8 @@ pub struct AddRoomScreen {
     /// Where the content was as of its last draw, which doesn't change while it scrolls,
     /// so the result lists can skip drawing the rows that are far from view.
     #[rust] content_viewport: Rect,
+    /// How much space the mobile layout left above the content for the header as of our last draw.
+    #[rust] header_space_height: f64,
     /// Whether the label of which room directories we search is out of date. We update it upon our next draw,
     /// since we're only drawn while logged in, which is when we know our own homeserver.
     #[rust(true)] is_room_directories_label_stale: bool,
@@ -1117,6 +1119,14 @@ impl Widget for AddRoomScreen {
             };
             self.view.label(cx, ids!(room_directories_label)).set_text(cx, &text);
         }
+
+        // In a low window, the mobile layout starts this page right past the header's space, which the desktop layout doesn't have.
+        let content = self.view.child_by_path(ids!(content)).as_view();
+        if effective_is_desktop(cx) && content.scroll_pos().y < self.header_space_height + 0.5 {
+            content.set_scroll_pos(cx, Vec2d::default());
+        }
+        self.header_space_height = content.view(cx, ids!(header_space)).borrow()
+            .map_or(0.0, |space| match space.walk.height { Size::Fixed(height) => height, _ => 0.0 });
 
         let loading_room_view = self.view.view(cx, ids!(loading_room_view));
         let fetched_room_summary = self.view.view(cx, ids!(fetched_room_summary));
@@ -1791,10 +1801,11 @@ impl AddRoomScreenRef {
         inner.open_only_match(cx);
     }
 
-    /// Smoothly scrolls this screen back up to its top.
+    /// Smoothly scrolls this screen back up to its top, or just up to its header in a low window.
     pub fn scroll_to_top(&self, cx: &mut Cx) {
         let Some(inner) = self.borrow() else { return };
         inner.view.child_by_path(ids!(content)).as_view().smooth_scroll_to(cx, Vec2d::default());
+        cx.action(ScrollPastHeaderAction);
     }
 }
 
