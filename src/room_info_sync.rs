@@ -223,7 +223,7 @@ pub fn num_joined_members(room: &Room) -> u64 {
 
 /// Returns the given room's join rule, and the spaces whose members can join if that rule says so,
 /// with `None` for each one that the user isn't in.
-fn get_join_rule(room: &Room) -> (JoinRule, Vec<Option<RoomNameId>>) {
+pub fn get_join_rule(room: &Room) -> (JoinRule, Vec<Option<RoomNameId>>) {
     let join_rule = room.join_rule().unwrap_or(JoinRule::Invite);
     let joinable_from: Vec<_> = match &join_rule {
         JoinRule::Restricted(restricted) | JoinRule::KnockRestricted(restricted) => restricted.allow.iter()
@@ -249,7 +249,7 @@ fn get_join_rule(room: &Room) -> (JoinRule, Vec<Option<RoomNameId>>) {
 }
 
 /// Asks our homeserver whether guests can join the given room.
-async fn are_guests_allowed(room: &Room) -> matrix_sdk::Result<bool> {
+pub async fn are_guests_allowed(room: &Room) -> matrix_sdk::Result<bool> {
     let request = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::RoomGuestAccess,
@@ -302,7 +302,7 @@ fn get_room_info_details(room: &Room, are_guests_allowed: bool, stored: StoredRo
     }
 }
 
-async fn look_up_stored_details(room: &Room) -> StoredRoomDetails {
+pub async fn look_up_stored_details(room: &Room) -> StoredRoomDetails {
     let mut details = StoredRoomDetails::default();
     if let Ok(Some(raw_event)) = room.get_state_event_static::<RoomCreateEventContent>().await
         && let Ok(SyncOrStrippedState::Sync(event)) = raw_event.deserialize()

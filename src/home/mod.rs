@@ -70,6 +70,7 @@ pub mod scroll_anchors;
 pub mod read_marker;
 pub mod unread_jumps;
 pub mod room_creation_item;
+pub mod room_settings_modal;
 
 pub fn script_mod(vm: &mut ScriptVm) {
     // `speech_bubble` is registered earlier by the app, since the settings use it too.
@@ -116,6 +117,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     unread_jumps::script_mod(vm);
     room_creation_item::script_mod(vm);
     create_room_modal::script_mod(vm);
+    room_settings_modal::script_mod(vm);
     poll_editor_modal::script_mod(vm);
     room_screen::script_mod(vm);
     rooms_sidebar::script_mod(vm);

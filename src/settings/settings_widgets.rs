@@ -1,6 +1,7 @@
 //! The building blocks of each settings category: the cards that group settings,
 //! the highlightable item that holds one setting, the controls inside them,
 //! and the sidebar's search bar, search results and buttons that scroll to each category.
+//! Also the parts of a dialog's form, which are built from the same controls.
 
 use makepad_widgets::*;
 
@@ -366,6 +367,86 @@ script_mod! {
         }
     }
 
+
+    // A label above one of the fields of a dialog's form, e.g., the one for creating a room.
+    mod.widgets.FieldLabel = Label {
+        width: Fill, height: Fit
+        flow: Flow.Right{wrap: true}
+        padding: 0
+        margin: Inset{top: 18, bottom: 8}
+        draw_text +: {
+            text_style: mod.widgets.SETTINGS_BOLD_TEXT_STYLE {}
+            color: (MESSAGE_TEXT_COLOR)
+        }
+    }
+
+    // A short explanation beneath one of the form's fields.
+    mod.widgets.FieldDescription = Label {
+        width: Fill, height: Fit
+        flow: Flow.Right{wrap: true}
+        padding: 0
+        margin: Inset{top: 6}
+        draw_text +: {
+            text_style: REGULAR_TEXT {font_size: 9.5}
+            color: (COLOR_TEXT_MUTED)
+        }
+        text: ""
+    }
+
+    mod.widgets.FormTextInput = RobrixTextInput {
+        draw_text +: {
+            text_style: REGULAR_TEXT {font_size: 11}
+            color: (COLOR_MODAL_INPUT_TEXT)
+        }
+    }
+
+    mod.widgets.FormToggle = mod.widgets.RobrixSettingsToggle {
+        margin: Inset{left: 0.5, top: 16.5, bottom: -1.5}
+    }
+
+    mod.widgets.FormDropDown = mod.widgets.RobrixSettingsDropDown {
+        width: Fill {max: 320}
+        margin: 0
+        popup_min_width: 260
+    }
+
+    // Shows a room's avatar, with buttons for picking another image or removing it.
+    mod.widgets.AvatarChooser = View {
+        width: Fill, height: Fit
+        flow: Right, spacing: 15
+        // Just narrow enough for the avatar with one of the buttons beside it.
+        stack_below_width: 222
+        align: Align{y: 0.5}
+
+        avatar := Avatar {
+            width: 64, height: 64
+            text_view +: {
+                text +: {
+                    draw_text +: { text_style: TITLE_TEXT {font_size: 22} }
+                }
+            }
+        }
+
+        View {
+            width: Fill, height: Fit
+            flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
+            spacing: 10, wrap_spacing: 10
+
+            choose_avatar_button := RobrixNeutralIconButton {
+                padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                draw_icon.svg: (ICON_ADD_PHOTO)
+                icon_walk: Walk{width: 16, height: 16}
+                text: "Choose Avatar"
+            }
+            remove_avatar_button := RobrixNegativeIconButton {
+                visible: false
+                padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                draw_icon.svg: (ICON_TRASH)
+                icon_walk: Walk{width: 16, height: 16}
+                text: "Remove"
+            }
+        }
+    }
 
     // The start of a category of settings: its icon (the same as its sidebar button's) and its name,
     // above a line across the whole category.

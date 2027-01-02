@@ -28,43 +28,10 @@ script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
-    // A label above one of the form's fields.
-    let FieldLabel = Label {
-        width: Fill, height: Fit
-        flow: Flow.Right{wrap: true}
-        padding: 0
-        margin: Inset{top: 18, bottom: 8}
-        draw_text +: {
-            text_style: mod.widgets.SETTINGS_BOLD_TEXT_STYLE {}
-            color: (MESSAGE_TEXT_COLOR)
-        }
-    }
-
-    // A short explanation beneath one of the form's fields.
-    let FieldDescription = Label {
-        width: Fill, height: Fit
-        flow: Flow.Right{wrap: true}
-        padding: 0
-        margin: Inset{top: 6}
-        draw_text +: {
-            text_style: REGULAR_TEXT {font_size: 9.5}
-            color: (COLOR_TEXT_MUTED)
-        }
-        text: ""
-    }
-
     // A long question or answer wraps onto more lines, but Enter still goes to the next field.
-    let FormTextInput = RobrixTextInput {
+    let PollTextInput = FormTextInput {
         is_multiline: true
         submit_on_enter: true
-        draw_text +: {
-            text_style: REGULAR_TEXT {font_size: 11}
-            color: (COLOR_MODAL_INPUT_TEXT)
-        }
-    }
-
-    let FormToggle = mod.widgets.RobrixSettingsToggle {
-        margin: Inset{left: 0.5, top: 16.5, bottom: -1.5}
     }
 
     // The text inputs for each of a poll's answers, each one drawn from the `item` template.
@@ -80,7 +47,7 @@ script_mod! {
             // Keeps the remove button beside the first line of an answer that wraps.
             align: Align{y: 0.0}
 
-            answer_input := FormTextInput {
+            answer_input := PollTextInput {
                 empty_text: "Answer"
             }
             remove_answer_button := RobrixNeutralIconButton {
@@ -120,7 +87,7 @@ script_mod! {
                 margin: Inset{top: 0, bottom: 8}
                 text: "Question"
             }
-            question_input := FormTextInput {
+            question_input := PollTextInput {
                 empty_text: "What would you like to ask?"
             }
 

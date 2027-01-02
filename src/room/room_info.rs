@@ -317,6 +317,13 @@ script_mod! {
                     icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -2, right: -1}}
                     text: "Invite"
                 }
+                room_settings_button := RobrixIconButton {
+                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                    margin: 0
+                    draw_icon.svg: (ICON_SETTINGS)
+                    icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -1, right: -1}}
+                    text: "Room Settings"
+                }
                 report_button := RobrixNegativeIconButton {
                     padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                     margin: 0
@@ -424,7 +431,7 @@ pub struct StoredRoomDetails {
 
 /// Describes the people who can join a room because they're in one of the given spaces,
 /// with `None` for each space that the user isn't in.
-fn space_members(joinable_from: &[Option<RoomNameId>]) -> String {
+pub(crate) fn space_members(joinable_from: &[Option<RoomNameId>]) -> String {
     let mut spaces: Vec<_> = joinable_from.iter().flatten().map(RoomNameId::display).collect();
     if spaces.is_empty() {
         return "Space members".into();
@@ -436,7 +443,7 @@ fn space_members(joinable_from: &[Option<RoomNameId>]) -> String {
 }
 
 /// Describes who can send messages in a room where that takes the given role.
-fn who_can_post(lowest_role: &RoomMemberRole) -> &'static str {
+pub(crate) fn who_can_post(lowest_role: &RoomMemberRole) -> &'static str {
     match lowest_role {
         RoomMemberRole::Creator | RoomMemberRole::Administrator => "Only admins",
         RoomMemberRole::Moderator => "Only moderators",
@@ -565,7 +572,7 @@ impl Widget for RoomInfoView {
             if let Some(UserPowerLevelsUpdated { room_id, user_power_levels }) = action.downcast_ref()
                 && self.is_showing_room(room_id)
             {
-                self.view.button(cx, ids!(invite_button)).set_visible(cx, user_power_levels.can_invite());
+                self.show_allowed_buttons(cx, *user_power_levels);
             }
             if action.downcast_ref::<UserVerificationStatesUpdated>().is_some() {
                 self.view.redraw(cx);
@@ -651,6 +658,9 @@ impl Widget for RoomInfoView {
         }
         if room_actions.child(id!(invite_button)).as_button().clicked(actions) {
             cx.action(InviteModalAction::Open(room_name_id.clone()));
+        }
+        if room_actions.child(id!(room_settings_button)).as_button().clicked(actions) {
+            submit_async_request(MatrixRequest::OpenRoomSettings { room_id: room_name_id.room_id().clone() });
         }
         if room_actions.child(id!(report_button)).as_button().clicked(actions) {
             cx.action(ModerationModalAction::Open(ModerationRequest::Report(ReportTarget::Room(room_name_id.clone()))));
@@ -754,7 +764,13 @@ impl RoomInfoView {
         if user_power_levels.is_none() {
             submit_async_request(MatrixRequest::GetRoomPowerLevels { room_id: room_name_id.room_id().clone() });
         }
-        self.view.button(cx, ids!(invite_button)).set_visible(cx, user_power_levels.is_some_and(UserPowerLevels::can_invite));
+        self.show_allowed_buttons(cx, user_power_levels.unwrap_or_default());
+    }
+
+    /// Shows or hides the buttons for what only some members can do, based on the user's power levels.
+    fn show_allowed_buttons(&mut self, cx: &mut Cx, user_power_levels: UserPowerLevels) {
+        self.view.button(cx, ids!(invite_button)).set_visible(cx, user_power_levels.can_invite());
+        self.view.button(cx, ids!(room_settings_button)).set_visible(cx, user_power_levels.can_change_settings());
     }
 
     fn set_details(&mut self, cx: &mut Cx, details: RoomInfoDetails) {
