@@ -632,6 +632,7 @@ impl Widget for HomeScreen {
         if self.cancel_scope.is_none() {
             self.cancel_scope = Some(self.begin_cancel_scope_for(cx, CancelScopeKind::Back));
         }
+        let mut is_changing_screens = false;
         if let Event::Actions(actions) = event {
             let app_state = scope.data.get_mut::<AppState>().unwrap();
 
@@ -789,6 +790,13 @@ impl Widget for HomeScreen {
                     }
                     _ => {}
                 }
+
+                is_changing_screens |= matches!(action.as_widget_action().cast(),
+                    StackNavigationTransitionAction::ShowBegin
+                    | StackNavigationTransitionAction::HideBegin
+                    | StackNavigationTransitionAction::InteractivePopStarted
+                    | StackNavigationTransitionAction::InteractivePushStarted
+                );
 
                 match action.as_widget_action().cast() {
                     StackNavigationTransitionAction::ViewReleased(view_id) => {
@@ -1167,6 +1175,11 @@ impl Widget for HomeScreen {
         }
 
         self.view.handle_event(cx, event, scope);
+
+        // Another screen is about to cover whatever the mouse is over, so that never gets its hover-out event.
+        if is_changing_screens {
+            self.view.stack_navigation(cx, ids!(view_stack)).handle_event(cx, &Event::ClearHover, scope);
+        }
 
         // With this signal, the rooms list took in the rooms that were loaded before it existed.
         // If we continued a parked navigation any earlier, we'd wait forever for its room to be loaded.

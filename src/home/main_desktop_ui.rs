@@ -105,6 +105,9 @@ pub struct MainDesktopUI {
     /// which is shown in the tab bar if the current tab is closed or dragged out.
     #[rust] previously_selected_tab: Option<LiveId>,
 
+    /// The tab that we just switched away from, if everything in it still has to be un-hovered.
+    #[rust] tab_to_unhover: Option<LiveId>,
+
     /// The ID of the currently-selected space, if any.
     ///
     /// This determines which set of rooms this dock is currently showing.
@@ -162,6 +165,11 @@ impl Widget for MainDesktopUI {
                 self.go_back_to(cx, &mut app_state.nav_history, 1, previous_screen);
             }
         }
+
+        // A tab that's hidden now never gets the hover-out event for whatever the mouse was over in it.
+        if let Some(tab_id) = self.tab_to_unhover.take() {
+            self.view.dock(cx, ids!(dock)).item(tab_id).handle_event(cx, &Event::ClearHover, scope);
+        }
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
@@ -197,6 +205,7 @@ impl MainDesktopUI {
         let new_tab_id = room.as_ref().map_or(id!(home_tab), SelectedRoom::tab_id);
         if new_tab_id != current_tab_id {
             self.previously_selected_tab = Some(current_tab_id);
+            self.tab_to_unhover = Some(current_tab_id);
             cancel_all_dictation();
             dock.item(current_tab_id).as_room_screen().cancel_pending_actions();
             dock.item(new_tab_id).as_room_screen().mark_as_opened(cx);
