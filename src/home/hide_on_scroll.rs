@@ -5,6 +5,9 @@
 //! once it stops. Blank spaces in the content make room for the bars, so sliding them never moves the content.
 //! If the user keeps the bottom bars shown, the nav bar shrinks into a floating pill instead (see `nav_bar_pill`).
 //!
+//! In a window that's too low for a page's header and the nav bar, e.g., on a phone held sideways with a large UI zoom,
+//! the header scrolls along with the content instead, and the page starts right past it.
+//!
 //! The spaces bar above the nav bar also hides whenever the user goes anywhere, e.g., to a space or another tab.
 
 use makepad_widgets::{animator::Ease, makepad_platform::event::finger::TouchState, *};
@@ -20,10 +23,16 @@ use crate::{
     logout::logout_confirm_modal::LogoutAction,
     profile::user_profile::{UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
     settings::{app_preferences::AppPreferencesGlobal, settings_screen::{SettingsScreenRef, SettingsScreenWidgetExt}},
+    shared::room_filter_input_bar::MainFilterAction,
 };
 
 /// How far the header's shadow reaches below it, which also has to slide out of view.
 const HEADER_SHADOW_RADIUS: f64 = 12.0;
+/// A window is too low for a page's header if it leaves less room than this below it (and above the bottom inset),
+/// which is the height of the nav bar (54) plus that of the first room along with the space above it (81).
+const MIN_HEIGHT_BELOW_HEADER: f64 = 135.0;
+/// The space between the status bar and the filter bar while the user types into it in a low window.
+const FILTER_BAR_TOP_MARGIN: f64 = 5.0;
 /// How long the shortest slide to fully shown or hidden takes. Longer slides take up to twice as long.
 const SNAP_DURATION_SECS: f64 = 0.15;
 /// How long a mouse wheel or trackpad has to stop scrolling before the bars finish sliding.
@@ -45,36 +54,11 @@ script_mod! {
             width: Fill, height: Fill
         }
 
-        // This doesn't clip, so the spaces bar's shadow still shows above it,
-        // and its cursor keeps hovers over its empty space from reaching the content beneath it.
-        bottom_bars := View {
-            width: Fill, height: Fit
-            flow: Down
-            clip_x: false, clip_y: false
-            cursor: MouseCursor.Default
-            grab_key_focus: false
-        }
-
         header_area := View {
             width: Fill, height: Fill
+            // This leaves out the nav bar's rounded bottom corners, which would show a header that reaches down there.
+            margin: Inset{bottom: 8}
             flow: Overlay
-
-            // While the header is hidden, the content beneath the status bar fades out under it,
-            // like iOS's scroll edge effect.
-            status_bar_fade := View {
-                width: Fill, height: 0
-                show_bg: true
-                draw_bg +: {
-                    color: (COLOR_PRIMARY)
-                    // Nothing above this gets faded, so a page's own header can show through.
-                    clip_top: uniform(0.0)
-                    pixel: fn() {
-                        // Mostly opaque across the top fifth of the status bar, then easing out to nothing at its bottom edge.
-                        let alpha = 0.835 * (1.0 - smoothstep(0.2, 1.0, self.pos.y)) * step(self.clip_top, self.pos.y * self.rect_size.y)
-                        return vec4(self.color.rgb * alpha, alpha)
-                    }
-                }
-            }
 
             // The rooms list's title, filter bar, and filter bubbles, drawn over the top of the rooms list.
             header := RoundedShadowView {
@@ -175,6 +159,34 @@ script_mod! {
                     }
                 }
             }
+
+            // While the header is hidden, the content beneath the status bar fades out under it,
+            // like iOS's scroll edge effect.
+            status_bar_fade := View {
+                width: Fill, height: 0
+                show_bg: true
+                draw_bg +: {
+                    color: (COLOR_PRIMARY)
+                    // Nothing above this gets faded, so a page's own header can show through.
+                    clip_top: uniform(0.0)
+                    pixel: fn() {
+                        // Mostly opaque across the top fifth of the status bar, then easing out to nothing at its bottom edge.
+                        let alpha = 0.835 * (1.0 - smoothstep(0.2, 1.0, self.pos.y)) * step(self.clip_top, self.pos.y * self.rect_size.y)
+                        return vec4(self.color.rgb * alpha, alpha)
+                    }
+                }
+            }
+        }
+
+        // This comes last, since a header that scrolls along with the rooms slides beneath it.
+        // It doesn't clip, so the spaces bar's shadow still shows above it,
+        // and its cursor keeps hovers over its empty space from reaching the content beneath it.
+        bottom_bars := View {
+            width: Fill, height: Fit
+            flow: Down
+            clip_x: false, clip_y: false
+            cursor: MouseCursor.Default
+            grab_key_focus: false
         }
     }
 }
@@ -194,11 +206,27 @@ pub struct HideOnScrollView {
     #[rust] pill: PillMotion,
     /// Whether the spaces bar waits out of view for the nav bar to fully expand from its pill, and then shows.
     #[rust] is_spaces_bar_waiting_to_show: bool,
-    /// How tall the rooms list's header is, including its part behind the status bar.
-    #[rust] header_height: f64,
-    /// How tall the header of the Settings or AddRoom page we drew last is. It sits below the status bar.
-    #[rust] page_header_height: f64,
+    /// How tall each page's header was below the status bar when we drew it last.
+    #[rust] header_heights: [f64; Page::COUNT],
     #[rust] bottom_bars_height: f64,
+    /// How far each page is scrolled at its start, which is 0 unless the window is too low for that page's header.
+    /// The header then scrolls along with the page's content, and the page starts right past it.
+    #[rust] start_scrolls: [f64; Page::COUNT],
+    /// Where the header or the status bar ended and the rooms in view began when we drew them last,
+    /// and how wide we and how tall the status bar were then.
+    #[rust] rooms_top: f64,
+    #[rust] rooms_layout: (f64, f64),
+    /// The list item of the first room in view, and how far its top was below `rooms_top`.
+    /// We keep this after the phone was turned, until the header was drawn at its new height.
+    #[rust] first_room: Option<(usize, f64)>,
+    /// Whether the shown page was scrolled further down than its start when we last handled an event.
+    #[rust] is_past_start: bool,
+    /// How far its header was scrolled out of view when we drew it last, from 0 to 1.
+    #[rust] drawn_header_fraction: f64,
+    /// How far down the filter bar is in the header.
+    #[rust] filter_bar_top: f64,
+    /// Whether the user is typing into the filter bar.
+    #[rust] is_filtering: bool,
     /// The page we drew last time, if we've drawn it since the selected tab last changed.
     /// We only draw our `header` along with the rooms list, since the other pages have their own.
     #[rust] drawn_page: Option<Page>,
@@ -248,7 +276,10 @@ impl Widget for HideOnScrollView {
             );
         }
         let prefs = &cx.global::<AppPreferencesGlobal>().0;
-        let (hides_header, hides_bottom_bars) = (prefs.hide_header_on_scroll, prefs.hide_bottom_bars_on_scroll);
+        // In a low window, the page's header scrolls along with its content instead, whatever the user prefers.
+        let start_scroll = self.drawn_page.map_or(0.0, |page| self.start_scrolls[page as usize]);
+        let scrolls_header = start_scroll > 0.0;
+        let (hides_header, hides_bottom_bars) = (prefs.hide_header_on_scroll && !scrolls_header, prefs.hide_bottom_bars_on_scroll);
         if let Event::Actions(actions) = event {
             if actions.iter().any(is_navigation) {
                 // A spaces bar that's out of view must not show up again just to animate out.
@@ -285,19 +316,15 @@ impl Widget for HideOnScrollView {
             }
         }
 
-        let scroller = match self.drawn_page {
-            Some(Page::RoomsList) => self.rooms_list(cx).map(|(_, list)| Scroller::RoomsList(list)),
-            Some(page) => self.page_refs(cx, page).map(|refs| Scroller::Page(refs.scroll_view)),
-            None => None,
-        };
+        let scroller = self.drawn_page.and_then(|page| self.scroller(cx, page));
         let position_before = scroller.as_ref().map(Scroller::position);
-        let settings_screen = (self.drawn_page == Some(Page::Settings))
-            .then(|| self.settings_page.as_ref().and_then(|refs| refs.settings_screen.clone()))
-            .flatten();
+        let page_refs = self.drawn_page.and_then(|page| self.page_refs(cx, page));
+        let settings_screen = page_refs.as_ref().and_then(|refs| refs.settings_screen.clone());
 
         let is_second_tap_after_pill = navigation_tab_bar.handle_second_tap_after_pill(cx, event);
         // A press on the header or the bottom bars doesn't go to the content beneath them,
         // since the content would also start scrolling from that press.
+        // That's just what a header that scrolls along with the content needs, and there's only blank space beneath it.
         let is_pressed_on = |area: Area| match event {
             Event::MouseDown(e) => area.clipped_rect(cx).contains(e.abs),
             Event::TouchUpdate(e) => e.touches.iter().any(|touch|
@@ -309,14 +336,18 @@ impl Widget for HideOnScrollView {
         let bars_area = if self.pill.state.is_shrunk { navigation_tab_bar.pill_area() } else { bottom_bars.area() };
         // A page's open dropdown holds the sweep lock, and its menu can reach over the bars, so it still gets those presses.
         let is_pressed_on_bars = is_second_tap_after_pill || (cx.sweep_lock_area().is_none() && self.drawn_page.is_some_and(|page|
-            (page == Page::RoomsList && is_pressed_on(header.area())) || is_pressed_on(bars_area)
+            (page == Page::RoomsList && !scrolls_header && is_pressed_on(header.area())) || is_pressed_on(bars_area)
         ));
         if is_second_tap_after_pill {
             // It was already handled, and nothing else gets it.
         } else if is_pressed_on_bars {
-            header.handle_event(cx, event, scope);
             bottom_bars.handle_event(cx, event, scope);
+            header.handle_event(cx, event, scope);
         } else {
+            // In a low window, the Settings and AddRoom pages reach up beneath their header, whose buttons must get a press first.
+            if scrolls_header && let Some(refs) = &page_refs && is_pressed_on(refs.header.area()) {
+                refs.header.handle_event(cx, event, scope);
+            }
             self.view.handle_event(cx, event, scope);
         }
 
@@ -356,16 +387,31 @@ impl Widget for HideOnScrollView {
         }
         let is_pressed = !self.touches_down.is_empty() || self.is_mouse_down;
 
-        if let (Some(scroller), Some(position_before)) = (scroller, position_before) {
-            let rooms_list = match &scroller {
+        if let (Some(page), Some(scroller), Some(position_before)) = (self.drawn_page, &scroller, position_before) {
+            let rooms_list = match scroller {
                 Scroller::RoomsList(list) => Some(list),
                 Scroller::Page(_) => None,
             };
             let mut position_after = scroller.position();
+            // On its way up, a page stops at its start, so its header only covers the content if the user scrolls on from there.
+            if scrolls_header {
+                let is_past_start = scroller.scrolled().unwrap_or(start_scroll) > start_scroll + 0.5;
+                let was_past_start = std::mem::replace(&mut self.is_past_start, is_past_start);
+                // A page that scrolls up by itself never goes past its start, e.g., AddRoom to show a preview of a room.
+                let is_above_start = |(first_id, first_scroll)| first_id == 0 && -first_scroll < start_scroll - 0.5;
+                let scrolls_past_start_by_itself = matches!(event, Event::Actions(_) | Event::NextFrame(_))
+                    && !is_above_start(position_before)
+                    && is_above_start(position_after);
+                if !is_pressed && ((was_past_start && !is_past_start) || scrolls_past_start_by_itself) {
+                    scroller.scroll_to(cx, start_scroll);
+                    position_after = scroller.position();
+                }
+            }
             let status_bar_height = cx.display_context.safe_area_insets.top;
+            let header_bottom = self.header_bottom(cx, page);
             // Key focus scrolls its target into the page's view, which reaches under the bars and the status bar.
             let mut is_focus_scrolling = false;
-            if let (Event::Trigger(trigger_event), Scroller::Page(scroll_view)) = (event, &scroller)
+            if let (Event::Trigger(trigger_event), Scroller::Page(scroll_view)) = (event, scroller)
                 // We follow the last such request, since AddRoom swaps makepad's Tab request for its own, which comes last.
                 && let Some(trigger) = trigger_event.triggers.get(&scroll_view.area())
                     .and_then(|triggers| triggers.iter().rev().find(|trigger| trigger.id == live_id!(scroll_focus_nav)))
@@ -376,7 +422,7 @@ impl Widget for HideOnScrollView {
                 // The target was drawn before this event scrolled the page. These are all from the top of this view.
                 let target_top = target.pos.y - (position_before.1 - position_after.1) - view.pos.y;
                 let target_bottom = target_top + target.size.y;
-                let shown_header_bottom = status_bar_height + self.page_header_height;
+                let shown_header_bottom = if scrolls_header { status_bar_height } else { header_bottom };
                 let header_fraction = if hides_header { self.hidden_fraction } else { 0.0 };
                 let visible_top = status_bar_height.max(shown_header_bottom * (1.0 - header_fraction));
                 let visible_bottom = if bars.size.y > 0.0 { bars.pos.y - view.pos.y } else { view.size.y };
@@ -390,7 +436,7 @@ impl Widget for HideOnScrollView {
                     let bottom_limit = view.size.y - self.bottom_bars_height - FOCUS_SCROLL_MARGIN;
                     let shift = (target_bottom - bottom_limit).max(0.0).min(target_top - shown_header_bottom - FOCUS_SCROLL_MARGIN);
                     if shift != 0.0 {
-                        scroll_view.set_scroll_pos(cx, dvec2(0.0, shift - position_after.1));
+                        scroll_view.set_scroll_pos(cx, dvec2(0.0, (shift - position_after.1).max(start_scroll)));
                         position_after = scroller.position();
                     }
                 }
@@ -415,22 +461,16 @@ impl Widget for HideOnScrollView {
                 && (self.is_soft_keyboard_up
                     || cx.keyboard.has_physical_keyboard()
                     || !cfg!(any(target_os = "android", target_os = "ios")));
+            let was_filtering = std::mem::replace(&mut self.is_filtering, is_filtering);
             // A page always shows its bottom bars at its very top, e.g., once its content got too short to scroll.
-            let is_page_at_top = rooms_list.is_none() && position_after.1 > -0.5;
-            // Where the header's bottom edge rests. The rooms list's header reaches up behind the status bar,
-            // while the other pages' headers sit below it.
-            let (header_bottom, header_shadow_radius) = if rooms_list.is_some() {
-                (self.header_height, HEADER_SHADOW_RADIUS)
-            } else {
-                (status_bar_height + self.page_header_height, 0.0)
-            };
+            let is_page_at_top = rooms_list.is_none() && position_after.1 > -start_scroll - 0.5;
 
             // The nav bar shrinks into its pill instead of hiding, but not while the user is typing into the filter bar.
             if !hides_bottom_bars {
                 if is_scrolling_by_itself || is_page_at_top {
                     self.pill.set_shrunk(cx, false);
                 } else if scroll_delta != 0.0 {
-                    let distance_from_top = if position_after.0 == 0 { -position_after.1 } else { f64::INFINITY };
+                    let distance_from_top = if position_after.0 == 0 { -position_after.1 - start_scroll } else { f64::INFINITY };
                     self.pill.on_scroll(cx, scroll_delta, distance_from_top, !is_filtering);
                 }
             } else {
@@ -438,15 +478,17 @@ impl Widget for HideOnScrollView {
                 self.pill.set_shrunk(cx, false);
             }
 
-            if hides_header || hides_bottom_bars {
+            if hides_header || hides_bottom_bars || scrolls_header {
                 // The header moves along with the content, or the bottom bars do if the header doesn't hide.
                 let hide_distance = if hides_header {
-                    header_bottom + header_shadow_radius
+                    self.header_slide_distance(cx, page)
                 } else {
                     self.bottom_bars_height + SPACES_BAR_SHADOW_RADIUS
                 };
                 // How far the content scrolls from its top to rest just below the status bar.
                 let rest_scroll = header_bottom - status_bar_height;
+                // In a low window, the bottom bars can't hide all the way this close to the page's start.
+                let is_near_start = |scrolled: f64| scrolls_header && scrolled - start_scroll < hide_distance;
 
                 if is_scrolling_by_itself {
                     if !matches!(&self.snap, Snap::Sliding(slide) if slide.to_fraction == 0.0) {
@@ -495,16 +537,7 @@ impl Widget for HideOnScrollView {
                             self.hidden_fraction = slide.from_fraction + (slide.to_fraction - slide.from_fraction) * progress;
                             if let Some((from, to)) = slide.content_scroll {
                                 slide.last_content_scroll = from + (to - from) * progress;
-                                match &scroller {
-                                    Scroller::RoomsList(list) => {
-                                        list.set_first_id_and_scroll_in_place(0, -slide.last_content_scroll);
-                                        list.redraw(cx);
-                                    }
-                                    Scroller::Page(scroll_view) => {
-                                        scroll_view.set_scroll_pos(cx, dvec2(0.0, slide.last_content_scroll));
-                                        scroll_view.redraw(cx);
-                                    }
-                                }
+                                scroller.scroll_to(cx, slide.last_content_scroll);
                             }
                             if progress < 1.0 {
                                 slide.next_frame = cx.new_next_frame();
@@ -523,14 +556,14 @@ impl Widget for HideOnScrollView {
                     if self.hidden_fraction > 0.0 && self.hidden_fraction < 1.0 {
                         let scrolled = -position_after.1;
                         let shows_header_space = position_after.0 == 0 && scrolled < header_bottom - 0.5;
-                        let is_at_end = match &scroller {
+                        let is_at_end = match scroller {
                             Scroller::RoomsList(list) => list.is_at_end(),
                             Scroller::Page(scroll_view) => scroll_view.scroll_pos().y >= scroll_view.max_scroll_pos().y - 0.5,
                         };
                         let is_too_short = position_after.0 == 0 && scrolled < rest_scroll - 0.5 && is_at_end;
                         // The bars slide fully in or out, whichever is closer. They slide in if the filter bar
-                        // has key focus, or if the content is too short to scroll its header space away.
-                        let to_fraction = if self.hidden_fraction < 0.5 || is_filtering || is_too_short {
+                        // has key focus, or if the content is too short or too close to its start to hide them all the way.
+                        let to_fraction = if self.hidden_fraction < 0.5 || is_filtering || is_too_short || scroller.scrolled().is_some_and(is_near_start) {
                             0.0
                         } else {
                             1.0
@@ -549,6 +582,10 @@ impl Widget for HideOnScrollView {
                 if hides_header && first_id == 0 && -first_scroll < rest_scroll - 0.5 {
                     self.hidden_fraction = self.hidden_fraction.min((-first_scroll).max(0.0) / rest_scroll);
                 }
+                // In a low window, the bottom bars are always shown at the page's start, and while its header is in view.
+                else if scrolls_header && let Some(scrolled) = scroller.scrolled() {
+                    self.hidden_fraction = self.hidden_fraction.min((scrolled - start_scroll).max(0.0) / hide_distance);
+                }
                 if is_page_at_top
                     && self.hidden_fraction > 0.0
                     && !matches!(&self.snap, Snap::Sliding(slide) if slide.to_fraction == 0.0)
@@ -559,11 +596,39 @@ impl Widget for HideOnScrollView {
                 if matches!(self.snap, Snap::None) && !is_pressed && self.hidden_fraction > 0.0 && self.hidden_fraction < 1.0 {
                     self.snap = Snap::AwaitingScrollStop(cx.new_next_frame());
                 }
+
+                // In a low window, typing scrolls the list to the filter bar, and then past it to the results once the user is done.
+                // A list that's further down stays there, e.g., if the keyboard comes back after the phone was turned.
+                if let Some(scrolled) = scroller.scrolled().filter(|scrolled| is_near_start(*scrolled)) {
+                    let is_any = |is_match: fn(&Action) -> bool| matches!(event, Event::Actions(actions) if actions.iter().any(is_match));
+                    let filter_bar_scroll = self.filter_bar_scroll(cx);
+                    let is_filter_bar_out_of_view = !was_filtering && !is_pressed && scrolled > filter_bar_scroll;
+                    let scroll_to = if is_filtering
+                        && (is_filter_bar_out_of_view || is_any(|action| matches!(action.downcast_ref(), Some(MainFilterAction::Changed(_)))))
+                    {
+                        Some(filter_bar_scroll)
+                    }
+                    // A press that ended the typing might have been on something that would scroll out from under it.
+                    else if (was_filtering && !is_filtering && !was_pressed && !is_pressed)
+                        || is_any(|action| action.downcast_ref::<ScrollPastHeaderAction>().is_some())
+                    {
+                        Some(start_scroll.max(scrolled))
+                    } else {
+                        None
+                    };
+                    if let Some(scroll_to) = scroll_to && (scrolled - scroll_to).abs() > 0.5 {
+                        // It might still be coasting, which this stops.
+                        scroller.scroll_to(cx, scrolled);
+                        self.slide_to(cx, 0.0, Some((scrolled, scroll_to)));
+                    }
+                }
             }
         }
 
         let has_pill_changed = self.pill.state != old_pill_state;
-        if self.hidden_fraction != old_fraction || has_pill_changed {
+        let has_header_moved = scrolls_header
+            && scroller.is_some_and(|scroller| scroller.scrolled_header_fraction(start_scroll) != self.drawn_header_fraction);
+        if self.hidden_fraction != old_fraction || has_pill_changed || has_header_moved {
             self.view.area().redraw(cx);
             // The nav bar keeps its own draw list, which doesn't see the bars moving.
             if has_pill_changed || (hides_bottom_bars && self.hidden_fraction != old_fraction) {
@@ -573,7 +638,7 @@ impl Widget for HideOnScrollView {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        let ChildRefs { header, status_bar_fade, bottom_bars, spaces_bar_wrapper, navigation_tab_bar, .. } = self.child_refs(cx).clone();
+        let ChildRefs { header, status_bar_fade, bottom_bars, spaces_bar_wrapper, navigation_tab_bar, filter_input } = self.child_refs(cx).clone();
         let page = scope.data.get::<AppState>().map(|app_state| match app_state.selected_tab {
             SelectedTab::Home | SelectedTab::Space { .. } => Page::RoomsList,
             SelectedTab::Settings => Page::Settings,
@@ -582,47 +647,74 @@ impl Widget for HideOnScrollView {
         // Our header only belongs to the rooms list, since the Settings and AddRoom pages have their own.
         let is_rooms_list_shown = page == Some(Page::RoomsList);
         header.set_visible(cx, is_rooms_list_shown);
-        let prefs = &cx.global::<AppPreferencesGlobal>().0;
-        let header_fraction = if prefs.hide_header_on_scroll { self.hidden_fraction } else { 0.0 };
-        let bottom_bars_fraction = if prefs.hide_bottom_bars_on_scroll { self.hidden_fraction } else { 0.0 };
-        if let Some(mut header) = header.borrow_mut() {
-            header.walk.margin.top = -header_fraction * (self.header_height + HEADER_SHADOW_RADIUS);
-        }
         let status_bar_height = cx.display_context.safe_area_insets.top;
-        // How far the other pages' own header has slid up, from where it rests below the status bar.
-        let page_header_offset = header_fraction * (status_bar_height + self.page_header_height);
-        // Our header covers the fade, but the other pages' headers are beneath it, so we only fade what's below them.
-        let fade_clip_top = if is_rooms_list_shown { 0.0 } else { status_bar_height + self.page_header_height - page_header_offset };
+        let rect = cx.peek_walk_turtle(walk);
+        // How far the soft keyboard has moved us up to keep the focused text input in view.
+        let keyboard_shift = (cx.display_context.screen_size.y - rect.pos.y - rect.size.y).max(0.0);
+        let scroller = page.and_then(|page| self.scroller(cx, page));
+        let header_bottom = page.map_or(0.0, |page| self.header_bottom(cx, page));
+        if let (Some(page), Some(scroller)) = (page, &scroller) && self.header_heights[page as usize] > 0.0 {
+            let min_height = header_bottom + MIN_HEIGHT_BELOW_HEADER + cx.display_context.safe_area_insets.bottom;
+            let start_scroll = if rect.size.y < min_height { self.header_heights[page as usize] } else { 0.0 };
+            self.set_start_scroll(cx, page, scroller, start_scroll, self.rooms_layout != (rect.size.x, status_bar_height));
+        }
+        if let Some((rooms_list, _)) = self.rooms_list(cx) && self.header_heights[Page::RoomsList as usize] > 0.0 {
+            let header_bottom = self.header_bottom(cx, Page::RoomsList);
+            rooms_list.set_bar_space_heights(cx, header_bottom, self.bottom_bars_height, self.start_scrolls[Page::RoomsList as usize]);
+        }
+        let start_scroll = page.map_or(0.0, |page| self.start_scrolls[page as usize]);
+        let scrolls_header = start_scroll > 0.0;
+        if let Some(scroller) = &scroller && scrolls_header {
+            self.drawn_header_fraction = if self.first_room.is_some() { 1.0 } else { scroller.scrolled_header_fraction(start_scroll) };
+        }
+        let header_fraction = if scrolls_header { self.drawn_header_fraction } else { self.fixed_header_fraction(cx) };
+        let hides_bottom_bars = cx.global::<AppPreferencesGlobal>().0.hide_bottom_bars_on_scroll;
+        let bottom_bars_fraction = if hides_bottom_bars { self.hidden_fraction } else { 0.0 };
+        // How far the page's header has slid up.
+        let header_offset = header_fraction * page.map_or(0.0, |page| self.header_slide_distance(cx, page));
+        if let Some(mut header) = header.borrow_mut() {
+            header.walk.margin.top = -header_offset;
+        }
+        // We only fade what's below the header, unless that scrolls along with the content, which then fades out just like it.
+        let fade_clip_top = if scrolls_header { 0.0 } else { header_bottom - header_offset };
         status_bar_fade.set_visible(cx, header_fraction > 0.0 && status_bar_height > 0.0 && fade_clip_top < status_bar_height);
         if let Some(mut fade) = status_bar_fade.borrow_mut() {
             fade.walk.height = Size::Fixed(status_bar_height);
             fade.draw_bg.set_uniform(cx, id!(clip_top), &[fade_clip_top as f32]);
         }
         if let Some(mut bottom_bars) = bottom_bars.borrow_mut() {
-            bottom_bars.walk.margin.bottom = -bottom_bars_fraction * (self.bottom_bars_height + SPACES_BAR_SHADOW_RADIUS);
+            // The soft keyboard slides up over the bars, which stay in place, so they don't cover the text input above it.
+            bottom_bars.walk.margin.bottom = -keyboard_shift - bottom_bars_fraction * (self.bottom_bars_height + SPACES_BAR_SHADOW_RADIUS);
             // While the nav bar is a pill, hovers beside it reach the content beneath it.
             bottom_bars.cursor = (!self.pill.state.is_shrunk).then_some(MouseCursor::Default);
         }
         // The nav bar draws its pill from this, so a rebuilt mobile layout can't leave it out of date.
         navigation_tab_bar.set_pill_state(self.pill.state);
         spaces_bar_wrapper.set_slide_offset(self.spaces_bar_slide_fraction() * (self.bottom_bars_height + SPACES_BAR_SHADOW_RADIUS));
-        if self.header_height > 0.0
-            && let Some((rooms_list, _)) = self.rooms_list(cx)
-        {
-            rooms_list.set_bar_space_heights(cx, self.header_height, self.bottom_bars_height);
-        }
         // The other pages only make room for our bars while we draw them, since the desktop layout draws those same pages.
         // They also reach up behind the status bar, so we move their header and profile pane down below it.
         let page_refs = page.and_then(|page| self.page_refs(cx, page));
         if let Some(refs) = &page_refs {
             // The header's space opens up above the content as far as the header slides up, so the content stays put.
+            // In a low window, the content always fills the whole page instead, beneath the header,
+            // so a swipe on the header also scrolls it. The sidebar then starts at the bottom of what's in view of the header.
+            let scrolling_header_bottom = scrolls_header.then_some(header_bottom - header_offset);
+            let (header_space_height, sidebar_header_space_height) = match scrolling_header_bottom {
+                Some(bottom) => (header_bottom, (status_bar_height - bottom).max(0.0)),
+                None => (header_offset, header_offset),
+            };
             if let Some(mut page_header) = refs.header.borrow_mut() {
-                page_header.walk.margin.top = status_bar_height - page_header_offset;
+                page_header.walk.margin.top = status_bar_height - header_offset;
+                page_header.walk.margin.bottom = header_offset - header_space_height;
             }
-            for space in [Some(&refs.header_space), refs.sidebar_header_space.as_ref()].into_iter().flatten() {
-                if let Some(mut space) = space.borrow_mut() {
-                    space.walk.height = Size::Fixed(page_header_offset);
-                }
+            if let Some(mut space) = refs.header_space.borrow_mut() {
+                space.walk.height = Size::Fixed(header_space_height);
+            }
+            if let Some(mut space) = refs.sidebar_header_space.as_ref().and_then(|space| space.borrow_mut()) {
+                space.walk.height = Size::Fixed(sidebar_header_space_height);
+            }
+            if let Some(settings_screen) = &refs.settings_screen {
+                settings_screen.set_scrolling_header_bottom(scrolling_header_bottom);
             }
             if let Some(mut space) = refs.bottom_bars_space.borrow_mut() {
                 space.walk.height = Size::Fixed(self.bottom_bars_height);
@@ -636,7 +728,7 @@ impl Widget for HideOnScrollView {
         if step.is_done() {
             if let Some(refs) = &page_refs {
                 if let Some(mut page_header) = refs.header.borrow_mut() {
-                    page_header.walk.margin.top = 0.0;
+                    page_header.walk.margin = Inset::default();
                 }
                 for space in [Some(&refs.header_space), Some(&refs.bottom_bars_space), refs.sidebar_header_space.as_ref()].into_iter().flatten() {
                     if let Some(mut space) = space.borrow_mut() {
@@ -645,6 +737,9 @@ impl Widget for HideOnScrollView {
                 }
                 if let Some(mut pane) = refs.profile_pane.as_ref().and_then(|pane| pane.borrow_mut()) {
                     pane.walk.margin.top = 0.0;
+                }
+                if let Some(settings_screen) = &refs.settings_screen {
+                    settings_screen.set_scrolling_header_bottom(None);
                 }
                 // A page that got too short to scroll just went back to its top without any event,
                 // so we ask for one, which shows its bars again.
@@ -656,12 +751,33 @@ impl Widget for HideOnScrollView {
             let is_spaces_bar_open = spaces_bar_wrapper.is_shown(cx) && !self.pill.state.is_shrunk;
             let spaces_bar_fraction = spaces_bar_wrapper.shown_fraction() * (1.0 - self.spaces_bar_slide_fraction());
             navigation_tab_bar.set_spaces_bar_shown(cx, is_spaces_bar_open, spaces_bar_fraction);
-            let header_height = if is_rooms_list_shown { header.area().rect(cx).size.y } else { self.header_height };
-            let page_header_height = page_refs.as_ref().map_or(self.page_header_height, |refs| refs.header.area().rect(cx).size.y);
+            if is_rooms_list_shown {
+                self.filter_bar_top = filter_input.area().rect(cx).pos.y - header.area().rect(cx).pos.y;
+                self.rooms_top = status_bar_height + (header_bottom - status_bar_height) * (1.0 - header_fraction);
+                self.rooms_layout = (rect.size.x, status_bar_height);
+            }
+            let mut header_heights = self.header_heights;
+            if let Some(page) = page {
+                // A page that was just drawn for the first time only exists now.
+                let page_header = self.page_refs(cx, page).map_or(header, |refs| refs.header);
+                // The rooms list's header also extends up through the status bar area, unlike the other pages' headers.
+                let height_above = if is_rooms_list_shown { status_bar_height } else { 0.0 };
+                let height = (page_header.area().rect(cx).size.y - height_above).max(0.0);
+                // It has tiny rounding errors that depend on where the header was drawn.
+                if (height - header_heights[page as usize]).abs() > 0.01 {
+                    header_heights[page as usize] = height;
+                }
+            }
+            // Content that got too short for where it was scrolled to just moved while it was drawn.
+            let has_moved = scrolls_header
+                && scroller.as_ref().is_some_and(|scroller| scroller.scrolled_header_fraction(start_scroll) != self.drawn_header_fraction);
+            if header_heights == self.header_heights && self.first_room.take().is_some() && has_moved && let Some(scroller) = &scroller {
+                // From the first room that was in view before the phone was turned, there aren't enough rooms to fill the window.
+                scroller.scroll_to(cx, start_scroll);
+            }
             let bottom_bars_height = bottom_bars.area().rect(cx).size.y;
-            if (header_height, page_header_height, bottom_bars_height) != (self.header_height, self.page_header_height, self.bottom_bars_height) {
-                self.header_height = header_height;
-                self.page_header_height = page_header_height;
+            if (header_heights, bottom_bars_height) != (self.header_heights, self.bottom_bars_height) || has_moved {
+                self.header_heights = header_heights;
                 self.bottom_bars_height = bottom_bars_height;
                 cx.redraw_area_in_draw(self.view.area());
             }
@@ -726,6 +842,84 @@ impl HideOnScrollView {
         if self.is_spaces_bar_waiting_to_show { 1.0 } else { self.pill.state.shrunk_fraction.clamp(0.0, 1.0) }
     }
 
+    /// The content of the given page that the user scrolls, once that page has been shown.
+    fn scroller(&mut self, cx: &mut Cx, page: Page) -> Option<Scroller> {
+        match page {
+            Page::RoomsList => self.rooms_list(cx).map(|(_, list)| Scroller::RoomsList(list)),
+            Page::Settings | Page::AddRoom => self.page_refs(cx, page).map(|refs| Scroller::Page(refs.scroll_view)),
+        }
+    }
+
+    /// Where the bottom edge of the given page's header rests.
+    fn header_bottom(&self, cx: &Cx, page: Page) -> f64 {
+        cx.display_context.safe_area_insets.top + self.header_heights[page as usize]
+    }
+
+    /// How far the given page's header slides up until it's out of view, including the shadow below the rooms list's header.
+    fn header_slide_distance(&self, cx: &Cx, page: Page) -> f64 {
+        self.header_bottom(cx, page) + if page == Page::RoomsList { HEADER_SHADOW_RADIUS } else { 0.0 }
+    }
+
+    /// How far a header that doesn't scroll along with the content is out of view, from 0 to 1.
+    fn fixed_header_fraction(&self, cx: &mut Cx) -> f64 {
+        if cx.global::<AppPreferencesGlobal>().0.hide_header_on_scroll { self.hidden_fraction } else { 0.0 }
+    }
+
+    /// How far the rooms list is scrolled in a low window when the filter bar is right below the status bar.
+    fn filter_bar_scroll(&self, cx: &Cx) -> f64 {
+        let header_offset = self.filter_bar_top - cx.display_context.safe_area_insets.top - FILTER_BAR_TOP_MARGIN;
+        header_offset / self.header_slide_distance(cx, Page::RoomsList) * self.start_scrolls[Page::RoomsList as usize]
+    }
+
+    /// Sets where the given page starts. If that changed or `is_resized`, e.g., since the phone was turned,
+    /// a page that's at its start stays there, or else the first room in view stays the first one.
+    fn set_start_scroll(&mut self, cx: &mut Cx, page: Page, scroller: &Scroller, start_scroll: f64, is_resized: bool) {
+        let old_start_scroll = std::mem::replace(&mut self.start_scrolls[page as usize], start_scroll);
+        let scrolled = scroller.scrolled().unwrap_or(0.0);
+        let is_at_start = scrolled < old_start_scroll.max(start_scroll) + 0.5;
+        let Scroller::RoomsList(list) = scroller else {
+            // The settings stay in place by themselves. A page that the user just went to shows its start, not its header.
+            let was_opened = self.drawn_page != Some(page) && start_scroll > 0.0;
+            if is_at_start && (was_opened || start_scroll != old_start_scroll) {
+                self.snap.stop(cx);
+                scroller.scroll_to(cx, start_scroll);
+            }
+            return;
+        };
+        if start_scroll == old_start_scroll && self.first_room.is_none() && !(is_resized && start_scroll > 0.0) {
+            return;
+        }
+        self.snap.stop(cx);
+        self.is_past_start = false;
+        if self.is_filtering && is_at_start && start_scroll > 0.0 {
+            scroller.scroll_to(cx, self.filter_bar_scroll(cx));
+            return;
+        }
+        if scrolled < old_start_scroll + 0.5 {
+            // What was in view of a header that scrolls along with the rooms stays in view.
+            let is_all_in_view = old_start_scroll > 0.0 && scrolled < 0.5;
+            let shown_height = if is_all_in_view { start_scroll } else { (old_start_scroll - scrolled.max(0.0)).clamp(0.0, start_scroll) };
+            scroller.scroll_to(cx, start_scroll - shown_height);
+            return;
+        }
+        let header_height = if start_scroll > 0.0 { 0.0 } else { self.header_heights[page as usize] * (1.0 - self.fixed_header_fraction(cx)) };
+        // Rooms can also get higher or lower, so we go by the first one that's at least half in view.
+        // The list's very first item is the header's space.
+        let old_top = self.rooms_top;
+        self.first_room = self.first_room.or_else(|| {
+            let first_id = list.first_id().max(1);
+            (first_id..=first_id + list.visible_items()).find_map(|id| {
+                let (top, bottom) = (list.item_start(id)?, list.item_start(id + 1)?);
+                ((top + bottom) / 2.0 > old_top).then_some((id, top - old_top))
+            })
+        });
+        if let Some((first_id, offset)) = self.first_room {
+            list.stop_scrolling();
+            list.set_first_id_and_scroll_in_place(first_id, cx.display_context.safe_area_insets.top + header_height + offset);
+            list.redraw(cx);
+        }
+    }
+
     /// Starts sliding the bars to the given hidden fraction, optionally along with the content's scroll position.
     fn slide_to(&mut self, cx: &mut Cx, to_fraction: f64, content_scroll: Option<(f64, f64)>) {
         self.snap.stop(cx);
@@ -740,6 +934,12 @@ impl HideOnScrollView {
         });
     }
 }
+
+/// Asks the mobile root view to scroll the shown page past its header, if that scrolls along with the page's content.
+///
+/// This is NOT a widget action.
+#[derive(Debug)]
+pub struct ScrollPastHeaderAction;
 
 /// Returns whether the given action takes the user somewhere, even if they're already there,
 /// e.g., to another tab or space, or to a room that opens atop the root view.
@@ -760,6 +960,10 @@ enum Page {
     RoomsList,
     Settings,
     AddRoom,
+}
+
+impl Page {
+    const COUNT: usize = 3;
 }
 
 /// A Settings or AddRoom page's header above its scroll view, and the spaces at the scroll view's start and end
@@ -792,6 +996,36 @@ impl Scroller {
         match self {
             Scroller::RoomsList(list) => (list.first_id(), list.scroll_position()),
             Scroller::Page(scroll_view) => (0, -scroll_view.scroll_pos().y),
+        }
+    }
+
+    /// How far the content is scrolled from its very top, or `None` if it hasn't been drawn yet.
+    fn scrolled(&self) -> Option<f64> {
+        match self {
+            // The list only updates its first item in view once it's drawn, so we go by where its very first item is instead.
+            Scroller::RoomsList(list) => list.item_start(0).map(|top| -top),
+            Scroller::Page(scroll_view) => Some(scroll_view.scroll_pos().y),
+        }
+    }
+
+    /// How far a header that scrolls along with the content is out of view, from 0 to 1,
+    /// which it fully is once the content is scrolled as far as `start_scroll`.
+    fn scrolled_header_fraction(&self, start_scroll: f64) -> f64 {
+        self.scrolled().map_or(1.0, |scrolled| (scrolled / start_scroll).clamp(0.0, 1.0))
+    }
+
+    /// Stops the content from coasting, and scrolls it right to the given distance from its very top.
+    fn scroll_to(&self, cx: &mut Cx, scroll: f64) {
+        match self {
+            Scroller::RoomsList(list) => {
+                list.stop_scrolling();
+                list.set_first_id_and_scroll_in_place(0, -scroll);
+                list.redraw(cx);
+            }
+            Scroller::Page(scroll_view) => {
+                scroll_view.set_scroll_pos(cx, dvec2(0.0, scroll));
+                scroll_view.redraw(cx);
+            }
         }
     }
 }

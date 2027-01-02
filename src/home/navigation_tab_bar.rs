@@ -644,13 +644,13 @@ impl NavigationTabBar {
 
     /// Handles a click on the Home button.
     ///
-    /// If Home is already selected, this scrolls the rooms list back up to its top,
+    /// If Home is already selected, this scrolls the rooms list back to its start,
     /// or if it's already there, forgets the previously selected space.
     fn go_home(&mut self, cx: &mut Cx) {
         if self.selected_tab == SelectedTab::Home && cx.has_global::<RoomsListRef>() {
             let rooms_list = cx.get_global::<RoomsListRef>().clone();
-            if !rooms_list.is_at_top(cx) {
-                rooms_list.scroll_to_top(cx);
+            if !rooms_list.is_at_start(cx) {
+                rooms_list.scroll_to_start(cx);
             }
             // We keep that space if this click only hides the open SpacesBar.
             else if !self.is_spaces_bar_open && cx.has_global::<SpacesBarRef>() {
