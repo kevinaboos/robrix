@@ -42,7 +42,7 @@ use hashbrown::{HashMap, HashSet};
 use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, is_app_data_shared, avatar_cache::AvatarUpdate, background_time::{BackgroundTime, resume_database_writes}, device_name::{device_name, replace_old_device_name, set_device_name, user_agent}, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
-        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, event_reaction_list::get_reaction_name, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
+        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, event_reaction_list::get_reaction_name, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, room_settings_modal::{RoomSettingsChanges, open_room_settings, save_room_settings}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, image_utils::get_media_upload_info, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, leftover_rooms_sync::leftover_rooms_handler, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, PinChanges, RoomAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_join_date,
         user_profile::UserProfile,
@@ -789,6 +789,18 @@ pub enum MatrixRequest {
     /// The result is posted as a [`CreateRoomAction`](crate::home::create_room_modal::CreateRoomAction).
     CreateRoom {
         details: NewRoomDetails,
+    },
+    /// Request to open the [`RoomSettingsModal`](crate::home::room_settings_modal::RoomSettingsModal)
+    /// with the given joined room's current settings.
+    OpenRoomSettings {
+        room_id: OwnedRoomId,
+    },
+    /// Request to save the changes that the user made to the given room's settings.
+    ///
+    /// The result is posted as a [`RoomSettingsAction::Saved`](crate::home::room_settings_modal::RoomSettingsAction::Saved).
+    SaveRoomSettings {
+        room_id: OwnedRoomId,
+        changes: Box<RoomSettingsChanges>,
     },
     /// Request to fetch the room versions that our homeserver supports,
     /// which are posted as a [`CreateRoomAction::RoomVersions`](crate::home::create_room_modal::CreateRoomAction::RoomVersions).
@@ -2089,6 +2101,16 @@ async fn matrix_worker_task(
             MatrixRequest::CreateRoom { details } => {
                 let Some(client) = get_client() else { continue };
                 let _create_room_task = Handle::current().spawn(create_room(client, details));
+            }
+
+            MatrixRequest::OpenRoomSettings { room_id } => {
+                let Some(room) = get_client().and_then(|client| client.get_room(&room_id)) else { continue };
+                let _open_settings_task = Handle::current().spawn(open_room_settings(room));
+            }
+
+            MatrixRequest::SaveRoomSettings { room_id, changes } => {
+                let Some(room) = get_client().and_then(|client| client.get_room(&room_id)) else { continue };
+                let _save_settings_task = Handle::current().spawn(save_room_settings(room, changes));
             }
 
             MatrixRequest::GetRoomVersions => {
@@ -9379,21 +9401,21 @@ bitflags! {
         // const PolicyRuleServer = 1 << 36;
         // const PolicyRuleUser = 1 << 37;
         // const RoomAliases = 1 << 38;
-        // const RoomAvatar = 1 << 39;
-        // const RoomCanonicalAlias = 1 << 40;
+        const RoomAvatar = 1 << 39;
+        const RoomCanonicalAlias = 1 << 40;
         // const RoomCreate = 1 << 41;
-        // const RoomEncryption = 1 << 42;
-        // const RoomGuestAccess = 1 << 43;
-        // const RoomHistoryVisibility = 1 << 44;
-        // const RoomJoinRules = 1 << 45;
+        const RoomEncryption = 1 << 42;
+        const RoomGuestAccess = 1 << 43;
+        const RoomHistoryVisibility = 1 << 44;
+        const RoomJoinRules = 1 << 45;
         // const RoomMember = 1 << 46;
-        // const RoomName = 1 << 47;
+        const RoomName = 1 << 47;
         const RoomPinnedEvents = 1 << 48;
-        // const RoomPowerLevels = 1 << 49;
+        const RoomPowerLevels = 1 << 49;
         // const RoomServerAcl = 1 << 50;
         // const RoomThirdPartyInvite = 1 << 51;
         // const RoomTombstone = 1 << 52;
-        // const RoomTopic = 1 << 53;
+        const RoomTopic = 1 << 53;
         // const SpaceChild = 1 << 54;
         // const SpaceParent = 1 << 55;
         // const BeaconInfo = 1 << 56;
@@ -9405,6 +9427,17 @@ bitflags! {
     }
 }
 impl UserPowerLevels {
+    /// The powers to change any of a room's settings.
+    const ROOM_SETTINGS: Self = Self::RoomAvatar
+        .union(Self::RoomCanonicalAlias)
+        .union(Self::RoomEncryption)
+        .union(Self::RoomGuestAccess)
+        .union(Self::RoomHistoryVisibility)
+        .union(Self::RoomJoinRules)
+        .union(Self::RoomName)
+        .union(Self::RoomPowerLevels)
+        .union(Self::RoomTopic);
+
     pub fn from(power_levels: &RoomPowerLevels, user_id: &UserId) -> Self {
         let mut retval = UserPowerLevels::empty();
         let user_power = power_levels.for_user(user_id);
@@ -9420,17 +9453,26 @@ impl UserPowerLevels {
         retval.set(UserPowerLevels::UnstablePollStart, user_power >= power_levels.for_message(MessageLikeEventType::UnstablePollStart));
         retval.set(UserPowerLevels::UnstablePollResponse, user_power >= power_levels.for_message(MessageLikeEventType::UnstablePollResponse));
         retval.set(UserPowerLevels::UnstablePollEnd, user_power >= power_levels.for_message(MessageLikeEventType::UnstablePollEnd));
+        retval.set(UserPowerLevels::RoomAvatar, user_power >= power_levels.for_state(StateEventType::RoomAvatar));
+        retval.set(UserPowerLevels::RoomCanonicalAlias, user_power >= power_levels.for_state(StateEventType::RoomCanonicalAlias));
+        retval.set(UserPowerLevels::RoomEncryption, user_power >= power_levels.for_state(StateEventType::RoomEncryption));
+        retval.set(UserPowerLevels::RoomGuestAccess, user_power >= power_levels.for_state(StateEventType::RoomGuestAccess));
+        retval.set(UserPowerLevels::RoomHistoryVisibility, user_power >= power_levels.for_state(StateEventType::RoomHistoryVisibility));
+        retval.set(UserPowerLevels::RoomJoinRules, user_power >= power_levels.for_state(StateEventType::RoomJoinRules));
+        retval.set(UserPowerLevels::RoomName, user_power >= power_levels.for_state(StateEventType::RoomName));
         retval.set(UserPowerLevels::RoomPinnedEvents, user_power >= power_levels.for_state(StateEventType::RoomPinnedEvents));
+        retval.set(UserPowerLevels::RoomPowerLevels, user_power >= power_levels.for_state(StateEventType::RoomPowerLevels));
+        retval.set(UserPowerLevels::RoomTopic, user_power >= power_levels.for_state(StateEventType::RoomTopic));
         retval.set(UserPowerLevels::ModOrAdmin, RoomMemberRole::suggested_role_for_power_level(user_power) != RoomMemberRole::User);
         retval
     }
 
     /// Returns the powers to assume that a user has until their real power levels arrive.
     ///
-    /// This avoids unexpectedly hiding any regular UI elements, but inviting
-    /// and moderation actions must only be offered to users who really can perform them.
+    /// This avoids unexpectedly hiding any regular UI elements, but inviting, moderation actions,
+    /// and room settings must only be offered to users who really can perform or change them.
     pub fn assumed_until_fetched() -> Self {
-        Self::all() - (Self::Ban | Self::Invite | Self::Kick | Self::Redact | Self::ModOrAdmin)
+        Self::all() - (Self::Ban | Self::Invite | Self::Kick | Self::Redact | Self::ModOrAdmin | Self::ROOM_SETTINGS)
     }
 
     pub async fn from_room(room: &Room, user_id: &UserId) -> Option<Self> {
@@ -9493,6 +9535,11 @@ impl UserPowerLevels {
     #[doc(alias("unpin"))]
     pub fn can_pin(self) -> bool {
         self.contains(UserPowerLevels::RoomPinnedEvents)
+    }
+
+    /// Returns whether the user can change any of the room's settings, e.g., its name or who can join it.
+    pub fn can_change_settings(self) -> bool {
+        self.intersects(Self::ROOM_SETTINGS)
     }
 
     pub fn is_mod_or_admin(self) -> bool {

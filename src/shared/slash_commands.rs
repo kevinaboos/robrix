@@ -169,8 +169,8 @@ pub static SLASH_COMMANDS: &[SlashCommand] = &[
     // * /react <emoji>, /redact [reason]: need to find the latest matching timeline item,
     //   like `MessageAction::EditLatest` does.
     // * /help: show this list in the timeline.
-    // * /op <user-id> [<power-level>], /deop <user-id>: power level writes, plus
-    //   un-commenting the `UserPowerLevels::RoomPowerLevels` bit to gate them.
+    // * /op <user-id> [<power-level>], /deop <user-id>: power level writes,
+    //   gated by `UserPowerLevels::RoomPowerLevels`.
     // * /myroomnick, /myroomavatar, /roomavatar, /myavatar: read-modify-write of our own
     //   `m.room.member`, and the avatar ones also want a file picker.
     // * /join and /goto <room-address>: these could open the address just like a clicked

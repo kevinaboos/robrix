@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 
 use makepad_widgets::*;
 use matrix_sdk::{Client, ruma::{
-    OwnedUserId, RoomAliasId, RoomVersionId, UInt, UserId, int,
+    OwnedRoomAliasId, OwnedUserId, RoomAliasId, RoomVersionId, ServerName, UInt, UserId, int,
     api::{
         client::{
             discovery::get_capabilities::v3::{RoomVersionStability, RoomVersionsCapability},
@@ -36,24 +36,24 @@ use crate::{
     shared::{
         avatar::{AvatarRef, AvatarState, AvatarWidgetExt, AvatarWidgetRefExt},
         collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt},
-        file_upload_modal::{FilePreview, FileUploadMetadata, PreviewPayload, handle_picker_launch_errors, load_picked_file, validate_avatar_image},
+        file_upload_modal::{AvatarImagePicked, FileUploadMetadata, pick_avatar_image},
         list_rows::{draw_flat_list_status_row, handle_row_actions},
         popup_list::{PopupKind, enqueue_popup_notification},
         styles::set_view_bg_color,
     },
     sliding_sync::{MatrixRequest, current_user_id, submit_async_request, upload_avatar_image, wait_for_create_event},
-    utils::{self, RoomNameId, explain_matrix_error, has_only_soft_keyboard},
+    utils::{RoomNameId, alias_localpart, explain_matrix_error, has_only_soft_keyboard},
 };
 
 /// The join rules that the user can choose from, each with its label and description.
-const JOIN_RULE_OPTIONS: [(JoinRule, &str, &str); 3] = [
+pub(crate) const JOIN_RULE_OPTIONS: [(JoinRule, &str, &str); 3] = [
     (JoinRule::Invite, "Invite only", "Only people who are invited can join."),
     (JoinRule::Knock, "Ask to join", "Anyone can ask to join, and members can let them in."),
     (JoinRule::Public, "Anyone", "Anyone can join without being invited."),
 ];
 
 /// The history visibilities that the user can choose from, each with its label and description.
-const HISTORY_VISIBILITY_OPTIONS: [(HistoryVisibility, &str, &str); 4] = [
+pub(crate) const HISTORY_VISIBILITY_OPTIONS: [(HistoryVisibility, &str, &str); 4] = [
     (HistoryVisibility::Shared, "Members (all history)", "Members can read all of its messages, even ones from before they joined."),
     (HistoryVisibility::Invited, "Members (since invited)", "Members can only read messages from after they were invited."),
     (HistoryVisibility::Joined, "Members (since joining)", "Members can only read messages from after they joined."),
@@ -63,49 +63,6 @@ const HISTORY_VISIBILITY_OPTIONS: [(HistoryVisibility, &str, &str); 4] = [
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
-
-
-    // A label above one of the form's fields.
-    let FieldLabel = Label {
-        width: Fill, height: Fit
-        flow: Flow.Right{wrap: true}
-        padding: 0
-        margin: Inset{top: 18, bottom: 8}
-        draw_text +: {
-            text_style: mod.widgets.SETTINGS_BOLD_TEXT_STYLE {}
-            color: (MESSAGE_TEXT_COLOR)
-        }
-    }
-
-    // A short explanation beneath one of the form's fields.
-    let FieldDescription = Label {
-        width: Fill, height: Fit
-        flow: Flow.Right{wrap: true}
-        padding: 0
-        margin: Inset{top: 6}
-        draw_text +: {
-            text_style: REGULAR_TEXT {font_size: 9.5}
-            color: (COLOR_TEXT_MUTED)
-        }
-        text: ""
-    }
-
-    let FormTextInput = RobrixTextInput {
-        draw_text +: {
-            text_style: REGULAR_TEXT {font_size: 11}
-            color: (COLOR_MODAL_INPUT_TEXT)
-        }
-    }
-
-    let FormToggle = mod.widgets.RobrixSettingsToggle {
-        margin: Inset{left: 0.5, top: 16.5, bottom: -1.5}
-    }
-
-    let FormDropDown = mod.widgets.RobrixSettingsDropDown {
-        width: Fill {max: 320}
-        margin: 0
-        popup_min_width: 260
-    }
 
     // The `#` and `:server` around the address input.
     let AddressPart = Label {
@@ -136,42 +93,7 @@ script_mod! {
             width: Fill, height: Fit
             flow: Down
 
-            View {
-                width: Fill, height: Fit
-                flow: Right, spacing: 15
-                // Just narrow enough for the avatar with one of the buttons beside it.
-                stack_below_width: 222
-                align: Align{y: 0.5}
-
-                avatar := Avatar {
-                    width: 64, height: 64
-                    text_view +: {
-                        text +: {
-                            draw_text +: { text_style: TITLE_TEXT {font_size: 22} }
-                        }
-                    }
-                }
-
-                View {
-                    width: Fill, height: Fit
-                    flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
-                    spacing: 10, wrap_spacing: 10
-
-                    choose_avatar_button := RobrixNeutralIconButton {
-                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                        draw_icon.svg: (ICON_ADD_PHOTO)
-                        icon_walk: Walk{width: 16, height: 16}
-                        text: "Choose Avatar"
-                    }
-                    remove_avatar_button := RobrixNegativeIconButton {
-                        visible: false
-                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                        draw_icon.svg: (ICON_TRASH)
-                        icon_walk: Walk{width: 16, height: 16}
-                        text: "Remove"
-                    }
-                }
-            }
+            mod.widgets.AvatarChooser {}
 
             FieldLabel { text: "Name" }
             name_input := FormTextInput { empty_text: "Enter a name for the room..." }
@@ -377,13 +299,7 @@ pub enum CreateRoomModalAction {
 
 /// Actions posted to the `CreateRoomModal` from background tasks.
 #[derive(Debug)]
-#[allow(clippy::large_enum_variant)]
 pub enum CreateRoomAction {
-    /// The user picked this image for the new room's avatar.
-    AvatarPicked {
-        file_data: FileUploadMetadata,
-        preview: PreviewPayload,
-    },
     /// The room versions that our homeserver supports.
     RoomVersions(RoomVersionsCapability),
     /// We created the new room and are now showing it.
@@ -527,14 +443,6 @@ impl WidgetMatchEvent for CreateRoomModal {
 
         for action in actions {
             match action.downcast_ref() {
-                Some(CreateRoomAction::AvatarPicked { file_data, preview }) => {
-                    self.avatar_file = Some(file_data.clone());
-                    self.avatar_texture = match preview.take() {
-                        Some(FilePreview::Image(image_buffer)) => Some(image_buffer.into_new_texture(cx)),
-                        _ => None,
-                    };
-                    self.show_form_avatar(cx);
-                }
                 Some(CreateRoomAction::RoomVersions(room_versions)) => self.show_room_versions(cx, room_versions),
                 Some(CreateRoomAction::Created) if self.state == CreateRoomModalState::CreatingRoom => {
                     cx.action(CreateRoomModalAction::Close);
@@ -544,6 +452,12 @@ impl WidgetMatchEvent for CreateRoomModal {
                     self.show_state(cx);
                 }
                 _ => {}
+            }
+
+            if let Some(picked_image) = action.downcast_ref::<AvatarImagePicked>() {
+                self.avatar_file = Some(picked_image.file_data.clone());
+                self.avatar_texture = picked_image.take_texture(cx);
+                self.show_form_avatar(cx);
             }
 
             match action.downcast_ref() {
@@ -572,17 +486,7 @@ impl WidgetMatchEvent for CreateRoomModal {
         }
 
         if self.view.button(cx, ids!(choose_avatar_button)).clicked(actions) {
-            handle_picker_launch_errors(
-                robius_file_picker::FileDialog::new()
-                    .add_filter("Images", utils::AVATAR_IMAGE_EXTENSIONS)
-                    .set_media_representation(robius_file_picker::MediaRepresentation::Compatible)
-                    .pick_image(|result| {
-                        let Some((file_data, preview_source)) = load_picked_file(result, validate_avatar_image) else { return };
-                        // We decode the image off of the main thread, so the form can show it right away.
-                        let preview = PreviewPayload::new(preview_source.build());
-                        Cx::post_action(CreateRoomAction::AvatarPicked { file_data, preview });
-                    })
-            );
+            pick_avatar_image();
         }
         if self.view.button(cx, ids!(remove_avatar_button)).clicked(actions) {
             self.remove_avatar(cx);
@@ -863,18 +767,14 @@ impl CreateRoomModal {
             return;
         }
         let topic = self.view.text_input(cx, ids!(topic_input)).text().trim().to_owned();
-        // The user may have entered the whole address, not just the part between its `#` and `:`.
-        let alias_text = self.view.text_input(cx, ids!(alias_input)).text();
-        let alias_localpart = alias_text.trim().trim_start_matches('#');
-        let alias_localpart = alias_localpart.strip_suffix(&format!(":{own_server}")).unwrap_or(alias_localpart);
-        let alias = (!alias_localpart.is_empty()).then(|| format!("#{alias_localpart}:{own_server}"));
-        if let Some(alias) = &alias
-            && (alias_localpart.contains(|c: char| c == ':' || c.is_whitespace()) || RoomAliasId::parse(alias).is_err())
-        {
-            self.show_error(cx, "That address isn't valid. It can't have any spaces or colons.");
-            self.view.text_input(cx, ids!(alias_input)).set_key_focus(cx);
-            return;
-        }
+        let alias = match parse_new_address(&self.view.text_input(cx, ids!(alias_input)).text(), &own_server) {
+            Ok(alias) => alias,
+            Err(error) => {
+                self.show_error(cx, error);
+                self.view.text_input(cx, ids!(alias_input)).set_key_focus(cx);
+                return;
+            }
+        };
 
         let join_rule = JOIN_RULE_OPTIONS.get(self.view.drop_down2(cx, ids!(join_rule_dropdown)).selected_item())
             .map_or(JoinRule::Invite, |(join_rule, ..)| join_rule.clone());
@@ -895,7 +795,7 @@ impl CreateRoomModal {
         let details = NewRoomDetails {
             name,
             topic: (!topic.is_empty()).then(|| topic_content_from_markdown(&topic)),
-            alias_localpart: (!alias_localpart.is_empty()).then(|| alias_localpart.to_owned()),
+            alias_localpart: alias.as_ref().map(|alias| alias_localpart(alias).to_owned()),
             avatar: self.avatar_file.clone(),
             join_rule,
             is_in_room_directory: self.view.check_box(cx, ids!(room_directory_toggle)).active(cx),
@@ -916,7 +816,7 @@ impl CreateRoomModal {
         self.show_avatar(cx, &summary_avatar, &details.name);
         summary_card.label(cx, ids!(room_name)).set_text(cx, &details.name);
         let topic = details.topic.as_ref().and_then(RoomTopic::from_content);
-        summary_card.show_details(cx, alias.as_deref(), topic.as_ref(), &RoomSettings {
+        summary_card.show_details(cx, alias.as_ref().map(|alias| alias.as_str()), topic.as_ref(), &RoomSettings {
             is_encrypted: Some(details.is_encrypted),
             join_rule: Some(details.join_rule.clone()),
             history_visibility: Some(details.history_visibility.clone()),
@@ -945,6 +845,21 @@ impl CreateRoomModalRef {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.show(cx);
     }
+}
+
+/// Returns the address that the user entered for a room on their own server, or `None` if they didn't enter one.
+///
+/// They can enter the whole address or just the part between its `#` and `:`.
+pub(crate) fn parse_new_address(text: &str, own_server: &ServerName) -> Result<Option<OwnedRoomAliasId>, &'static str> {
+    let localpart = text.trim().trim_start_matches('#');
+    let localpart = localpart.strip_suffix(&format!(":{own_server}")).unwrap_or(localpart);
+    if localpart.is_empty() {
+        return Ok(None);
+    }
+    RoomAliasId::parse(format!("#{localpart}:{own_server}")).ok()
+        .filter(|_| !localpart.contains(|c: char| c == ':' || c.is_whitespace()))
+        .map(Some)
+        .ok_or("That address isn't valid. It can't have any spaces or colons.")
 }
 
 /// Draws the row with the given key that shows the given person, setting its content if it isn't up to date yet.

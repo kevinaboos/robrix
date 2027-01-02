@@ -12,7 +12,7 @@ use crate::{
     settings::account_settings::AccountSettingsAction,
     shared::popup_list::{PopupKind, enqueue_popup_notification},
     sliding_sync::{MatrixRequest, TimelineKind, submit_async_request},
-    utils::{file_type_label, format_decimal_file_size, format_media_length, is_window_tiny, stringify_file_picker_error, stringify_io_error},
+    utils::{AVATAR_IMAGE_EXTENSIONS, file_type_label, format_decimal_file_size, format_media_length, is_window_tiny, stringify_file_picker_error, stringify_io_error},
 };
 
 const TEXT_PREVIEW_MAX_BYTES: u64 = 128 * 1024;
@@ -924,6 +924,37 @@ pub fn validate_avatar_image(file_data: FileUploadMetadata) -> Result<FileUpload
         return Err(format!("\"{name}\" is empty (0 bytes). Please choose a different image."));
     }
     Ok(file_data)
+}
+
+/// An image that the user picked for a room's avatar.
+#[derive(Debug)]
+pub struct AvatarImagePicked {
+    pub file_data: FileUploadMetadata,
+    preview: PreviewPayload,
+}
+impl AvatarImagePicked {
+    /// Returns the picked image if we could decode it, but only the first time this is called.
+    pub fn take_texture(&self, cx: &mut Cx) -> Option<Texture> {
+        match self.preview.take() {
+            Some(FilePreview::Image(image_buffer)) => Some(image_buffer.into_new_texture(cx)),
+            _ => None,
+        }
+    }
+}
+
+/// Lets the user pick an image for a room's avatar, which is posted as an [`AvatarImagePicked`] action.
+pub fn pick_avatar_image() {
+    handle_picker_launch_errors(
+        robius_file_picker::FileDialog::new()
+            .add_filter("Images", AVATAR_IMAGE_EXTENSIONS)
+            .set_media_representation(robius_file_picker::MediaRepresentation::Compatible)
+            .pick_image(|result| {
+                let Some((file_data, preview_source)) = load_picked_file(result, validate_avatar_image) else { return };
+                // We decode the image off of the main thread, so the form can show it right away.
+                let preview = PreviewPayload::new(preview_source.build());
+                Cx::post_action(AvatarImagePicked { file_data, preview });
+            })
+    );
 }
 
 pub fn handle_picker_launch_errors(result: robius_file_picker::Result<()>) {
