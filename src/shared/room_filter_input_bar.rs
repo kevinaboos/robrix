@@ -161,9 +161,10 @@ impl ScriptHook for RoomFilterInputBar {
         if !apply.is_script_reapply() {
             return;
         }
-        // The DSL shows the search icon again, which our next draw can undo.
+        // The DSL makes room for the search icon again, so we show it again, too. Our next draw can undo both.
         self.is_narrow = false;
         let cx = _vm.cx_mut();
+        self.view(cx, ids!(search_icon)).set_visible(cx, true);
         let input = self.speech_text_input(cx, ids!(input));
         input.show_extra_buttons(cx, !input.text().is_empty());
     }
