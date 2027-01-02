@@ -614,6 +614,9 @@ pub struct HomeScreen {
 
     /// A navigation request that came before the rooms list existed, which we post again once that list has its rooms.
     #[rust] parked_navigation: Option<Action>,
+
+    /// A room's pane that needs its own screen, but was requested during a transition (usually while its room was sliding in).
+    #[rust] waiting_pane: Option<(RoomNameId, RoomPaneKind)>,
 }
 
 impl ScriptHook for HomeScreen {
@@ -769,13 +772,11 @@ impl Widget for HomeScreen {
                 match action.as_widget_action().cast() {
                     RoomsListAction::Selected(selected_room) if !effective_is_desktop(cx) => {
                         let is_shown = self.navigate_to_screen(cx, app_state, selected_room.clone());
-                        // A pane that couldn't be popped out (e.g., mid-transition) is returned its timeline.
-                        if let SelectedRoom::RoomPane { room_name_id, kind } = &selected_room
+                        // A pane that couldn't be popped out (usually mid-transition) gets another try after that.
+                        if let SelectedRoom::RoomPane { room_name_id, kind } = selected_room
                             && !is_shown
                         {
-                            let timeline_kind = room_pane::popped_out_from(room_name_id.room_id(), kind);
-                            let saved = room_pane::take_popped_out_state(room_name_id.room_id(), kind);
-                            room_pane::dock_when_shown(cx, timeline_kind, kind.clone(), saved);
+                            self.waiting_pane = Some((room_name_id, kind));
                         }
                     }
                     // On desktop, `MainDesktopUI` handles this, so we only need to update this in mobile view mode.
@@ -1056,6 +1057,7 @@ impl Widget for HomeScreen {
                     self.view.stack_navigation(cx, ids!(view_stack)).pop_to_root(cx);
                     self.waiting_to_navigate_to_room = None;
                     self.parked_navigation = None;
+                    self.waiting_pane = None;
                 }
 
                 match action.downcast_ref() {
@@ -1181,6 +1183,7 @@ impl Widget for HomeScreen {
         if let Event::Actions(_) = event {
             let app_state = scope.data.get_mut::<AppState>().unwrap();
             self.sync_effective_view_mode(cx, app_state);
+            self.show_waiting_pane(cx, app_state);
         }
 
         // The go-back gesture closes the AddRoom screen,
@@ -1647,6 +1650,23 @@ impl HomeScreen {
             }
         }
         is_pushed
+    }
+
+    /// Shows the `waiting_pane` (if any) in its own screen once the transition that it's waiting for is done.
+    ///
+    /// If the screen it belongs to isn't shown by then, the pane is returned to it instead.
+    fn show_waiting_pane(&mut self, cx: &mut Cx, app_state: &mut AppState) {
+        let stack_navigation = self.view.stack_navigation(cx, ids!(view_stack));
+        let Some((room_name_id, kind)) = self.waiting_pane.take_if(|_| !stack_navigation.is_transitioning()) else { return };
+        let (screen, timeline_kind) = room_pane::get_return_destination(cx, &room_name_id, &kind);
+        let pane = SelectedRoom::RoomPane { room_name_id: room_name_id.clone(), kind: kind.clone() };
+        let is_shown = stack_navigation.current_view().is_some()
+            && is_same_place(app_state.selected_room.as_ref(), Some(&screen))
+            && self.navigate_to_screen(cx, app_state, pane);
+        if !is_shown {
+            let saved = room_pane::take_popped_out_state(room_name_id.room_id(), &kind);
+            room_pane::dock_when_shown(cx, timeline_kind, kind, saved);
+        }
     }
 
     /// Selects the given screen, which `MainDesktopUI` shows in desktop view mode.
