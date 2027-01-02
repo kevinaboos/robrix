@@ -311,7 +311,7 @@ impl ScriptHook for CollapsiblePreview {
 
 impl Widget for CollapsiblePreview {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
-        // Redraw after a first-draw collapse mispredict (see draw_walk).
+        // Redraw after a collapse mispredict (see draw_walk).
         if self.next_frame.is_event(event).is_some() {
             self.redraw(cx);
         }
@@ -345,10 +345,28 @@ impl Widget for CollapsiblePreview {
             |height| height.clamp(0.0, REPLY_PREVIEW_COLLAPSED_HEIGHT),
         );
 
+        // Returns the full height of the content, even if the texture that we drew it into cuts it off.
+        let get_full_height = |content_rect: Rect, body_rect: Rect| {
+            (body_rect.pos.y > content_rect.pos.y)
+                .then_some(body_rect.pos.y + body_rect.size.y + REPLY_PREVIEW_BODY_BOTTOM_PADDING - content_rect.pos.y)
+        };
+        let is_expanded = self.expandable && self.is_expanded;
+        // We don't know how tall new content is until it's drawn, so we measure it first if it may need to be collapsed.
+        // Otherwise, a too-tall preview would show up without its fade effect for one frame.
+        if self.last_drawn_height == 0.0 && !is_expanded {
+            if let Some(mut inner) = preview_content.borrow_mut() {
+                inner.set_optimize(cx, ViewOptimize::None);
+            }
+            let width = cx.peek_walk_turtle(walk).size.x - self.layout.padding.width();
+            self.last_drawn_height = cx.measure(dvec2(width, f64::NAN), |cx| {
+                preview_content.draw_all(cx, scope);
+                get_full_height(preview_content.area().rect(cx), reply_preview_body.area().rect(cx))
+            }).unwrap_or_default();
+        }
+
         // We only use the off-screen cachedview for too-tall reply previews that should be collapsed,
         // as they need the fade effect. Normal small reply previews just draw directly.
-        let predict_collapsed = self.last_drawn_height > full_show_threshold
-            && !(self.expandable && self.is_expanded);
+        let predict_collapsed = self.last_drawn_height > full_show_threshold && !is_expanded;
         if let Some(mut inner) = preview_content.borrow_mut() {
             let optimize = if predict_collapsed { ViewOptimize::Texture } else { ViewOptimize::None };
             inner.set_optimize(cx, optimize);
@@ -368,12 +386,11 @@ impl Widget for CollapsiblePreview {
         let body_rect = reply_preview_body.area().rect(cx);
         let used = cx.turtle().used();
         // Obtain the true height of the reply body to determine if it needs to be collapsed.
-        if body_rect.pos.y > content_rect.pos.y {
-            self.last_drawn_height = body_rect.pos.y + body_rect.size.y
-                + REPLY_PREVIEW_BODY_BOTTOM_PADDING - content_rect.pos.y;
+        if let Some(height) = get_full_height(content_rect, body_rect) {
+            self.last_drawn_height = height;
         }
         self.collapsible = self.last_drawn_height > full_show_threshold;
-        let collapsed = self.collapsible && !(self.expandable && self.is_expanded);
+        let collapsed = self.collapsible && !is_expanded;
 
         // Only apply the fade effect if it was collapsed.
         if predict_collapsed {
@@ -399,7 +416,7 @@ impl Widget for CollapsiblePreview {
             cx.turtle_mut().set_used(used.x, collapsed_height);
         }
         let inner_rect = cx.end_turtle();
-        // We only know the true height after it's first drawn, so use next frame
+        // The height may have changed since the last draw, e.g., because the width did, so use next frame
         // to cause another draw which will ensure a proper collapsed or expanded display.
         if collapsed != predict_collapsed {
             self.next_frame = cx.new_next_frame();
